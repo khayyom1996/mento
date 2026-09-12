@@ -25,3 +25,39 @@ export interface Notification {
   text: string;
   time: string;
 }
+
+// --- прогресс / лес / состояние приложения ---
+
+export interface TopicProgress {
+  id: string;
+  name: string;
+  status: TopicStatus;
+  attempts: number;
+  hints: number;
+}
+
+export interface ForestState {
+  xp: number;
+  level: number;
+  streak: number;
+  masteredTopics: string[];
+}
+
+export interface BookInfo {
+  fileName: string | null;
+  chunkCount: number;
+  chars: number;
+}
+
+export interface AppState {
+  profile: { name: string; grade: string };
+  forest: ForestState;
+  topics: TopicProgress[];
+  book: BookInfo;
+}
+
+export interface StoredMessage {
+  role: "user" | "assistant";
+  content: string;
+  ts: string;
+}

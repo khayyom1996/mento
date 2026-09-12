@@ -25,6 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <Link href="/#how" className="hover:text-indigo-600">Как работает</Link>
               <Link href="/#pricing" className="hover:text-indigo-600">Тарифы</Link>
               <Link href="/login" className="hover:text-indigo-600">Ученику</Link>
+              <Link href="/forest" className="hover:text-indigo-600">🌲 Лес</Link>
               <Link
                 href="/dashboard"
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-700"
