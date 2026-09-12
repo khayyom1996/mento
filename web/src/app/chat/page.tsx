@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { AppState, StoredMessage, TopicProgress } from "@/lib/types";
+import Markdown from "@/components/Markdown";
 
 interface UiMsg {
   id: string;
@@ -17,7 +18,45 @@ const greeting: UiMsg = {
     "Привет! 👋 Я твой ментор. Выбери тему и пришли задачу — разберём вместе. Только уговор: ответ я тебе не скажу, но помогу дойти до него самому.",
 };
 
-const QUICK_REPLIES = ["Дай подсказку", "Объясни проще", "Я решил — проверь", "Не понял условие"];
+const DEFAULT_QUICK_REPLIES = ["Дай подсказку", "Объясни проще", "Я решил — проверь", "Не понял условие"];
+
+/** Подбирает кнопки-подсказки под последний ответ ментора. */
+function suggestReplies(lastAssistant: string | undefined): string[] {
+  const t = (lastAssistant ?? "").toLowerCase();
+  const out: string[] = [];
+  const push = (s: string) => {
+    if (!out.includes(s)) out.push(s);
+  };
+
+  const isQuestion = t.includes("?");
+  const asksExplain = /(почему|как ты думаешь|что значит|что такое|своими словами|как ты понял|объясни)/.test(t);
+  const praised = /(молодец|отлично|верно|правильно|здорово|разобрал|справил|именно|точно|отличн)/.test(t);
+  const gaveHint = /(подсказк|правило|попробуй|например|шаг|давай|вспомни)/.test(t);
+  const refused = /(не решаю|не скажу|не дам|сам|самостоятельно|не выдам|не буду)/.test(t);
+
+  if (isQuestion || asksExplain) {
+    push("Не знаю — подскажи");
+    push("Объясни проще");
+  }
+  if (gaveHint) {
+    push("Дай ещё подсказку");
+    push("Я решил — проверь");
+  }
+  if (praised) {
+    push("Дальше: новая задача");
+    push("Я решил — проверь");
+  }
+  if (refused && !isQuestion) {
+    push("Хорошо, объясню сам(а)");
+    push("Дай подсказку");
+  }
+
+  for (const d of DEFAULT_QUICK_REPLIES) {
+    if (out.length >= 4) break;
+    push(d);
+  }
+  return out.slice(0, 4);
+}
 
 const statusDot: Record<string, string> = {
   mastered: "bg-emerald-500",
@@ -132,6 +171,9 @@ export default function ChatPage() {
     }
   }
 
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
+  const quickReplies = suggestReplies(lastAssistant);
+
   return (
     <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-3xl flex-col px-4 py-4">
       {/* Верх: ментор + лес + книга */}
@@ -208,7 +250,11 @@ export default function ChatPage() {
                 m.role === "user" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-800"
               }`}
             >
-              <p className="whitespace-pre-wrap">{m.content}</p>
+              {m.role === "user" ? (
+                <p className="whitespace-pre-wrap">{m.content}</p>
+              ) : (
+                <Markdown>{m.content}</Markdown>
+              )}
             </div>
           </div>
         ))}
@@ -222,7 +268,7 @@ export default function ChatPage() {
 
       {/* Быстрые ответы */}
       <div className="mt-3 flex flex-wrap gap-2">
-        {QUICK_REPLIES.map((q) => (
+        {quickReplies.map((q) => (
           <button
             key={q}
             onClick={() => send(q)}
