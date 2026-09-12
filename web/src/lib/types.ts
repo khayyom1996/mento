@@ -30,10 +30,14 @@ export interface Notification {
 
 export interface TopicProgress {
   id: string;
-  name: string;
+  chatId: string;
+  topicId: string;
+  topicName: string;
   status: TopicStatus;
   attempts: number;
   hints: number;
+  xp: number;
+  updatedAt?: string;
 }
 
 export interface ForestState {

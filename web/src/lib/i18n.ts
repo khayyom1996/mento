@@ -208,6 +208,42 @@ const DICT: Record<string, Entry> = {
   "demo.mentor_msg": { ru: "А как ты думаешь: что значит «25%»? 🤔", kk: "Қалай ойлайсың: «25%» нені білдіреді? 🤔" },
   "demo.student_reply": { ru: "Это четверть! Значит 200 ÷ 4 = 50", kk: "Бұл ширек! Демек 200 ÷ 4 = 50" },
   "demo.mentor_praise": { ru: "Верно! 🎉 Тема «Проценты» освоена", kk: "Дұрыс! 🎉 «Пайыздар» тақырыбы меңгерілді" },
+
+  // --- auth ---
+  "auth.child": { ru: "Ученик", kk: "Оқушы" },
+  "auth.parent": { ru: "Родитель", kk: "Ата-ана" },
+  "auth.email": { ru: "Email", kk: "Email" },
+  "auth.password": { ru: "Пароль", kk: "Құпиясөз" },
+  "auth.name": { ru: "Имя", kk: "Аты" },
+  "auth.login_btn": { ru: "Войти", kk: "Кіру" },
+  "auth.register_btn": { ru: "Зарегистрироваться", kk: "Тіркелу" },
+  "auth.no_account": { ru: "Нет аккаунта? Зарегистрироваться", kk: "Аккаунт жоқ па? Тіркелу" },
+  "auth.have_account": { ru: "Уже есть аккаунт? Войти", kk: "Аккаунт бар ма? Кіру" },
+  "auth.register_title": { ru: "Регистрация родителя", kk: "Ата-ананы тіркеу" },
+  "auth.login_title": { ru: "Вход", kk: "Кіру" },
+  "auth.logout": { ru: "Выйти", kk: "Шығу" },
+  "auth.error_required": { ru: "Заполни все поля", kk: "Барлық өрістерді толтыр" },
+  "auth.error_invalid": { ru: "Неверные данные", kk: "Қате деректер" },
+  "auth.error_email_taken": { ru: "Этот email уже занят", kk: "Бұл email бос емес" },
+
+  // --- чат-мессенджер ---
+  "chat.chats": { ru: "Мои чаты", kk: "Менің чаттарым" },
+  "chat.new": { ru: "+ Новый чат", kk: "+ Жаңа чат" },
+  "chat.new_title": { ru: "Новый чат", kk: "Жаңа чат" },
+  "chat.pick": { ru: "Выбери предмет и класс", kk: "Пәнді және сыныпты таңда" },
+  "chat.empty": { ru: "Выбери чат слева или создай новый", kk: "Сол жақтан чат таңда немесе жаңасын құр" },
+  "chat.create": { ru: "Создать", kk: "Құру" },
+  "chat.cancel": { ru: "Отмена", kk: "Болдырмау" },
+  "chat.topics_done": { ru: "{n}/{m} тем", kk: "{n}/{m} тақырып" },
+
+  // --- дашборд родителя ---
+  "dash.no_children": { ru: "Детей пока нет — добавьте первого.", kk: "Балалар әлі жоқ — біріншісін қосыңыз." },
+  "dash.add_child": { ru: "+ Добавить ребёнка", kk: "+ Бала қосу" },
+  "dash.child_name": { ru: "Имя ребёнка", kk: "Баланың аты" },
+  "dash.pin": { ru: "PIN (4 цифры)", kk: "PIN (4 сан)" },
+  "dash.family_code": { ru: "Код для входа ребёнка", kk: "Баланың кіру коды" },
+  "dash.subjects": { ru: "Предметы", kk: "Пәндер" },
+  "dash.no_chats": { ru: "Чатов пока нет", kk: "Чаттар әлі жоқ" },
 };
 
 export function translate(lang: Lang, key: string, vars?: Record<string, string | number>): string {

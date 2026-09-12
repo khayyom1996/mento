@@ -1,99 +1,241 @@
 "use client";
 
-import { demoNotifications, demoTopics } from "@/lib/topics";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useLang } from "@/components/LanguageProvider";
 import { topicName } from "@/lib/i18n";
-import type { TopicStatus } from "@/lib/types";
+import { chatDisplayTitle } from "@/lib/subjects";
 
-const statusMeta: Record<TopicStatus, { cls: string }> = {
-  mastered: { cls: "bg-emerald-100 text-emerald-700" },
-  in_progress: { cls: "bg-sky-100 text-sky-700" },
-  stuck: { cls: "bg-amber-100 text-amber-700" },
-  not_started: { cls: "bg-slate-100 text-slate-600" },
-};
+interface ChildOverview {
+  id: string;
+  name: string;
+  grade: string;
+  familyCode: string;
+  forest: { xp: number; streak: number; masteredTopics: string[] } | null;
+  chats: {
+    id: string;
+    subject: string;
+    grade: string;
+    progress: { topicId: string; status: string }[];
+  }[];
+}
 
-const kindIcon: Record<string, string> = {
-  milestone: "🎉",
-  stuck: "⚠️",
-  inactive: "💤",
-  cheating: "🛡️",
-  digest: "📋",
+const statusMeta: Record<string, string> = {
+  mastered: "bg-emerald-100 text-emerald-700",
+  in_progress: "bg-sky-100 text-sky-700",
+  stuck: "bg-amber-100 text-amber-700",
+  not_started: "bg-slate-100 text-slate-600",
 };
 
 export default function DashboardPage() {
   const { t, lang } = useLang();
+  const router = useRouter();
+  const [children, setChildren] = useState<ChildOverview[] | null>(null);
+  const [showAdd, setShowAdd] = useState(false);
+  const [name, setName] = useState("");
+  const [grade, setGrade] = useState("6");
+  const [pin, setPin] = useState("");
+  const [createdCode, setCreatedCode] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  async function load() {
+    const res = await fetch("/api/parent/overview");
+    if (res.status === 401) {
+      router.push("/login");
+      return;
+    }
+    const data = await res.json();
+    setChildren(data.children ?? []);
+  }
+
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function addChild(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    const res = await fetch("/api/children", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, grade, pin }),
+    });
+    if (!res.ok) {
+      setError(t("auth.error_required"));
+      return;
+    }
+    const data = await res.json();
+    setCreatedCode(data.familyCode);
+    setShowAdd(false);
+    setName("");
+    setPin("");
+    load();
+  }
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    router.push("/");
+  }
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-10">
-      <h1 className="text-2xl font-bold">{t("dash.title")}</h1>
-      <p className="mt-1 text-slate-600">{t("dash.subtitle")}</p>
-
-      <div className="mt-6 grid gap-4 sm:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:col-span-2">
-          <p className="text-sm text-slate-500">{t("dash.child")}</p>
-          <p className="text-xl font-bold">Арман · {t("grade.6")}</p>
-          <p className="mt-2 text-sm text-slate-600">{t("dash.today", { n: 4, m: 25 })}</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold">{t("dash.title")}</h1>
+          <p className="mt-1 text-slate-600">{t("dash.subtitle")}</p>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-sm text-slate-500">{t("dash.streak")}</p>
-          <p className="text-xl font-bold text-amber-600">{t("dash.streak_val", { n: 6 })}</p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <p className="text-sm text-slate-500">{t("dash.mastered_count")}</p>
-          <p className="text-xl font-bold text-emerald-600">2</p>
-        </div>
+        <button onClick={logout} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50">
+          {t("auth.logout")}
+        </button>
       </div>
 
-      <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="font-semibold">{t("dash.topics")}</h2>
-        <ul className="mt-3 divide-y divide-slate-100">
-          {demoTopics.map((topic) => {
-            const meta = statusMeta[topic.status];
-            return (
-              <li key={topic.id} className="flex items-center justify-between py-3">
+      {children === null ? (
+        <p className="mt-10 text-slate-400">…</p>
+      ) : children.length === 0 ? (
+        <div className="mt-10 rounded-2xl border border-dashed border-slate-300 p-10 text-center">
+          <p className="text-slate-600">{t("dash.no_children")}</p>
+          <button
+            onClick={() => setShowAdd(true)}
+            className="mt-4 rounded-xl bg-indigo-600 px-5 py-2.5 font-semibold text-white hover:bg-indigo-700"
+          >
+            {t("dash.add_child")}
+          </button>
+        </div>
+      ) : (
+        <div className="mt-8 space-y-6">
+          {children.map((child) => (
+            <div key={child.id} className="rounded-2xl border border-slate-200 bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="font-medium">{topicName(lang, topic.id)}</p>
-                  <p className="text-xs text-slate-500">
-                    {t("dash.attempts", { n: topic.attempts, m: topic.hintsUsed })}
+                  <p className="text-lg font-bold">
+                    {child.name} · {child.grade} {t("grade.word")}
+                  </p>
+                  <p className="text-sm text-slate-500">
+                    {t("dash.family_code")}: <span className="font-mono font-semibold">{child.familyCode}</span>
                   </p>
                 </div>
-                <span className={`rounded-full px-3 py-1 text-xs font-semibold ${meta.cls}`}>
-                  {t(`status.${topic.status}`)}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+                <div className="flex gap-3 text-sm">
+                  <span className="rounded-full bg-indigo-50 px-3 py-1 font-semibold text-indigo-700">
+                    {child.forest?.xp ?? 0} XP
+                  </span>
+                  <span className="rounded-full bg-amber-50 px-3 py-1 font-semibold text-amber-700">
+                    🔥 {child.forest?.streak ?? 0} {t("forest.streak_val", { n: child.forest?.streak ?? 0 }).replace(/\d+\s*/g, "")}
+                  </span>
+                </div>
+              </div>
 
-      <div className="mt-6 grid gap-6 md:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <h2 className="font-semibold">{t("dash.notifications")}</h2>
-          <ul className="mt-3 space-y-3">
-            {demoNotifications.map((n) => (
-              <li key={n.id} className="flex items-start gap-3 text-sm">
-                <span>{kindIcon[n.kind] ?? "•"}</span>
-                <p className="text-slate-700">{t(`notif.${n.kind}`)}</p>
-              </li>
-            ))}
-          </ul>
+              <h3 className="mt-5 text-sm font-semibold text-slate-500">{t("dash.subjects")}</h3>
+              {child.chats.length === 0 ? (
+                <p className="mt-2 text-sm text-slate-400">{t("dash.no_chats")}</p>
+              ) : (
+                <div className="mt-3 space-y-3">
+                  {child.chats.map((chat) => (
+                    <div key={chat.id} className="rounded-xl border border-slate-100 p-4">
+                      <p className="font-medium">{chatDisplayTitle(chat.subject, chat.grade, lang)}</p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {chat.progress.map((p) => (
+                          <span
+                            key={p.topicId}
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusMeta[p.status]}`}
+                          >
+                            {topicName(lang, p.topicId)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
+      )}
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <h2 className="font-semibold">{t("dash.notif_settings")}</h2>
-          <ul className="mt-3 space-y-3 text-sm">
-            {[1, 2, 3, 4, 5].map((i) => (
-              <li key={i} className="flex items-center justify-between">
-                <span className="text-slate-700">{t(`notif_set.${i}`)}</span>
-                <span className="flex h-6 w-11 items-center rounded-full bg-indigo-600 px-1">
-                  <span className="ml-auto h-4 w-4 rounded-full bg-white" />
-                </span>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-500">{t("dash.demo_note")}</p>
+      {children && children.length > 0 && (
+        <button
+          onClick={() => setShowAdd(true)}
+          className="mt-6 rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          {t("dash.add_child")}
+        </button>
+      )}
+
+      {/* Модалка добавления ребёнка */}
+      {showAdd && (
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6">
+            <h2 className="text-lg font-bold">{t("dash.add_child")}</h2>
+            <form onSubmit={addChild} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">{t("dash.child_name")}</label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">{t("grade.word")}</label>
+                <select
+                  value={grade}
+                  onChange={(e) => setGrade(e.target.value)}
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none focus:border-indigo-500"
+                >
+                  {[5, 6, 7, 8, 9].map((g) => (
+                    <option key={g} value={String(g)}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700">{t("dash.pin")}</label>
+                <input
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value)}
+                  inputMode="numeric"
+                  maxLength={4}
+                  className="h-11 w-full rounded-xl border border-slate-300 px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+              {error && <p className="text-sm text-red-600">{error}</p>}
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  className="h-11 flex-1 rounded-xl bg-indigo-600 font-semibold text-white hover:bg-indigo-700"
+                >
+                  {t("chat.create")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAdd(false)}
+                  className="h-11 rounded-xl border border-slate-300 px-4 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {t("chat.cancel")}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Созданный код */}
+      {createdCode && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center">
+            <p className="text-lg font-bold">✅</p>
+            <p className="mt-2 font-semibold">{t("dash.family_code")}</p>
+            <p className="mt-2 text-2xl font-extrabold tracking-wide text-indigo-700">{createdCode}</p>
+            <button
+              onClick={() => setCreatedCode(null)}
+              className="mt-4 w-full rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white hover:bg-indigo-700"
+            >
+              {t("chat.cancel")}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
