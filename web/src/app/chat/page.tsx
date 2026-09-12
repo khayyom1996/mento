@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { AppState, StoredMessage, TopicProgress } from "@/lib/types";
 import Markdown from "@/components/Markdown";
+import { useLang } from "@/components/LanguageProvider";
+import { topicName } from "@/lib/i18n";
 
 interface UiMsg {
   id: string;
@@ -11,16 +13,9 @@ interface UiMsg {
   content: string;
 }
 
-const greeting: UiMsg = {
-  id: "greeting",
-  role: "assistant",
-  content:
-    "Привет! 👋 Я твой ментор. Выбери тему и пришли задачу — разберём вместе. Только уговор: ответ я тебе не скажу, но помогу дойти до него самому.",
-};
+const DEFAULT_QUICK_REPLIES = ["qr.hint", "qr.simpler", "qr.check", "qr.dont_understand"];
 
-const DEFAULT_QUICK_REPLIES = ["Дай подсказку", "Объясни проще", "Я решил — проверь", "Не понял условие"];
-
-/** Подбирает кнопки-подсказки под последний ответ ментора. */
+/** Подбирает кнопки-подсказки под последний ответ ментора (ключи словаря). */
 function suggestReplies(lastAssistant: string | undefined): string[] {
   const t = (lastAssistant ?? "").toLowerCase();
   const out: string[] = [];
@@ -29,26 +24,26 @@ function suggestReplies(lastAssistant: string | undefined): string[] {
   };
 
   const isQuestion = t.includes("?");
-  const asksExplain = /(почему|как ты думаешь|что значит|что такое|своими словами|как ты понял|объясни)/.test(t);
-  const praised = /(молодец|отлично|верно|правильно|здорово|разобрал|справил|именно|точно|отличн)/.test(t);
-  const gaveHint = /(подсказк|правило|попробуй|например|шаг|давай|вспомни)/.test(t);
-  const refused = /(не решаю|не скажу|не дам|сам|самостоятельно|не выдам|не буду)/.test(t);
+  const asksExplain = /(почему|как ты думаешь|что значит|что такое|своими словами|как ты понял|объясни|неге|қалай|не деген|өз сөзіңмен|түсіндір)/.test(t);
+  const praised = /(молодец|отлично|верно|правильно|здорово|разобрал|справил|именно|точно|отличн|жарайсың|керемет|дұрыс|өте жақсы|тамаша)/.test(t);
+  const gaveHint = /(подсказк|правило|попробуй|например|шаг|давай|вспомни|кеңес|ереже|байқап көр|мысалы|қадам)/.test(t);
+  const refused = /(не решаю|не скажу|не дам|сам|самостоятельно|не выдам|не буду|шешпеймін|айтпаймын|өзің)/.test(t);
 
   if (isQuestion || asksExplain) {
-    push("Не знаю — подскажи");
-    push("Объясни проще");
+    push("qr.dont_know");
+    push("qr.simpler");
   }
   if (gaveHint) {
-    push("Дай ещё подсказку");
-    push("Я решил — проверь");
+    push("qr.more_hint");
+    push("qr.check");
   }
   if (praised) {
-    push("Дальше: новая задача");
-    push("Я решил — проверь");
+    push("qr.next");
+    push("qr.check");
   }
   if (refused && !isQuestion) {
-    push("Хорошо, объясню сам(а)");
-    push("Дай подсказку");
+    push("qr.explain_myself");
+    push("qr.hint");
   }
 
   for (const d of DEFAULT_QUICK_REPLIES) {
@@ -66,6 +61,7 @@ const statusDot: Record<string, string> = {
 };
 
 export default function ChatPage() {
+  const { t, lang } = useLang();
   const [messages, setMessages] = useState<UiMsg[]>([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -85,22 +81,23 @@ export default function ChatPage() {
     fetch("/api/state")
       .then((r) => r.json())
       .then((d: AppState & { conversation: StoredMessage[] }) => {
-        const conv: UiMsg[] = (d.conversation ?? []).map((m, i) => ({
-          id: `${m.ts}-${i}`,
-          role: m.role,
-          content: m.content,
-        }));
-        setMessages(conv.length ? conv : [greeting]);
+        setMessages(
+          (d.conversation ?? []).map((m, i) => ({
+            id: `${m.ts}-${i}`,
+            role: m.role,
+            content: m.content,
+          })),
+        );
         setTopics(d.topics ?? []);
         setForest({ xp: d.forest.xp, level: d.forest.level, streak: d.forest.streak });
         setBook({ fileName: d.book.fileName, chunkCount: d.book.chunkCount });
         const active =
-          (d.topics ?? []).find((t) => t.status === "in_progress") ??
-          (d.topics ?? []).find((t) => t.status === "not_started") ??
+          (d.topics ?? []).find((x) => x.status === "in_progress") ??
+          (d.topics ?? []).find((x) => x.status === "not_started") ??
           (d.topics ?? [])[0];
         if (active) setTopicId(active.id);
       })
-      .catch(() => setMessages([greeting]));
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -124,6 +121,7 @@ export default function ChatPage() {
         body: JSON.stringify({
           messages: next.map((m) => ({ role: m.role, content: m.content })),
           topicId,
+          lang,
         }),
       });
       const data = await res.json();
@@ -144,7 +142,7 @@ export default function ChatPage() {
     } catch {
       setMessages((prev) => [
         ...prev,
-        { id: crypto.randomUUID(), role: "assistant", content: "Не получилось связаться с сервером. Попробуй ещё раз." },
+        { id: crypto.randomUUID(), role: "assistant", content: t("chat.error_server") },
       ]);
     } finally {
       setLoading(false);
@@ -179,43 +177,39 @@ export default function ChatPage() {
       {/* Верх: ментор + лес + книга */}
       <div className="mb-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div>
-              <p className="font-semibold">Ментор</p>
-              <p className="text-xs text-slate-500">Математика · 6 класс</p>
-            </div>
+          <div>
+            <p className="font-semibold">{t("chat.mentor")}</p>
+            <p className="text-xs text-slate-500">{t("chat.subject_line")}</p>
           </div>
-          <div className="flex items-center gap-2">
-            <Link
-              href="/forest"
-              className="flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
-              title="Открыть мой лес"
-            >
-              🌲 ур. {forest.level} · {forest.xp} XP · 🔥 {forest.streak}
-            </Link>
-          </div>
+          <Link
+            href="/forest"
+            className="flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
+            title={t("forest.title")}
+          >
+            🌲 {t("chat.level_short")} {forest.level} · {forest.xp} XP · 🔥 {forest.streak}
+          </Link>
         </div>
 
         {/* Темы */}
         <div className="mt-3 flex flex-wrap gap-2">
-          {topics.map((t) => (
+          {topics.map((topic) => (
             <button
-              key={t.id}
-              onClick={() => setTopicId(t.id)}
+              key={topic.id}
+              onClick={() => setTopicId(topic.id)}
               className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium transition ${
-                topicId === t.id
+                topicId === topic.id
                   ? "border-indigo-600 bg-indigo-600 text-white"
                   : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <span className={`h-2 w-2 rounded-full ${statusDot[t.status]}`} />
-              {t.name}
+              <span className={`h-2 w-2 rounded-full ${statusDot[topic.status]}`} />
+              {topicName(lang, topic.id)}
             </button>
           ))}
         </div>
 
         {/* Книга */}
-        <div className="mt-3 flex items-center gap-2 text-sm">
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <input
             ref={bookInputRef}
             type="file"
@@ -228,14 +222,14 @@ export default function ChatPage() {
             disabled={bookLoading}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            {bookLoading ? "Загружаю…" : "📚 Загрузить учебник (PDF)"}
+            {bookLoading ? t("chat.uploading") : t("chat.upload_book")}
           </button>
           {book.fileName ? (
             <span className="text-emerald-700">
-              ✓ {book.fileName} · {book.chunkCount} кусков
+              {t("chat.book_loaded", { file: book.fileName, chunks: book.chunkCount })}
             </span>
           ) : (
-            <span className="text-slate-400">ментор работает по своим знаниям</span>
+            <span className="text-slate-400">{t("chat.book_none")}</span>
           )}
         </div>
         {bookError && <p className="mt-1 text-xs text-red-600">{bookError}</p>}
@@ -243,6 +237,13 @@ export default function ChatPage() {
 
       {/* Сообщения */}
       <div className="flex-1 space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-white p-4">
+        {messages.length === 0 && (
+          <div className="flex justify-start">
+            <div className="max-w-[80%] rounded-2xl bg-slate-100 px-4 py-2.5 text-sm text-slate-800">
+              <p className="whitespace-pre-wrap">{t("chat.greeting")}</p>
+            </div>
+          </div>
+        )}
         {messages.map((m) => (
           <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
             <div
@@ -260,7 +261,7 @@ export default function ChatPage() {
         ))}
         {loading && (
           <div className="flex justify-start">
-            <div className="rounded-2xl bg-slate-100 px-4 py-2.5 text-sm text-slate-500">Ментор думает…</div>
+            <div className="rounded-2xl bg-slate-100 px-4 py-2.5 text-sm text-slate-500">{t("chat.thinking")}</div>
           </div>
         )}
         <div ref={bottomRef} />
@@ -268,14 +269,14 @@ export default function ChatPage() {
 
       {/* Быстрые ответы */}
       <div className="mt-3 flex flex-wrap gap-2">
-        {quickReplies.map((q) => (
+        {quickReplies.map((key) => (
           <button
-            key={q}
-            onClick={() => send(q)}
+            key={key}
+            onClick={() => send(t(key))}
             disabled={loading}
             className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
           >
-            {q}
+            {t(key)}
           </button>
         ))}
       </div>
@@ -291,7 +292,7 @@ export default function ChatPage() {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Напиши задачу или свой ход мысли…"
+          placeholder={t("chat.input_placeholder")}
           className="h-11 flex-1 rounded-xl border border-slate-300 bg-white px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
         />
         <button
@@ -299,7 +300,7 @@ export default function ChatPage() {
           disabled={loading || !input.trim()}
           className="h-11 rounded-xl bg-indigo-600 px-5 font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
         >
-          Отправить
+          {t("chat.send")}
         </button>
       </form>
     </div>

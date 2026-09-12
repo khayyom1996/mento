@@ -36,11 +36,15 @@ function mentorConfig() {
   };
 }
 
-function buildSystemPrompt(bookChunks: string[]): string {
+function buildSystemPrompt(bookChunks: string[], lang: string): string {
   let prompt = MENTOR_SYSTEM_PROMPT;
   if (bookChunks && bookChunks.length) {
     prompt += `\n\nКОНТЕКСТ ИЗ УЧЕБНИКА УЧЕНИКА (используй его как источник терминов, правил и методов; если нужного там нет — опирайся на свои знания, но не выдумывай):\n"""\n${bookChunks.join("\n\n")}\n"""`;
   }
+  prompt +=
+    lang === "kk"
+      ? "\n\nЯЗЫК: Отвечай только на казахском языке."
+      : "\n\nЯЗЫК: Отвечай на русском языке.";
   return prompt;
 }
 
@@ -67,14 +71,14 @@ function mockReply(messages: ChatMessage[]): string {
   return questions[idx];
 }
 
-async function callLlm(messages: ChatMessage[], bookChunks: string[]): Promise<string> {
+async function callLlm(messages: ChatMessage[], bookChunks: string[], lang: string): Promise<string> {
   const { apiKey, baseUrl, model } = mentorConfig();
 
   const payload = {
     model,
     temperature: 0.6,
     messages: [
-      { role: "system", content: buildSystemPrompt(bookChunks) },
+      { role: "system", content: buildSystemPrompt(bookChunks, lang) },
       ...messages.map((m) => ({ role: m.role, content: m.content })),
     ],
   };
@@ -104,7 +108,7 @@ export interface MentorReply {
 
 export async function getMentorReply(
   messages: ChatMessage[],
-  opts: { bookChunks?: string[] } = {},
+  opts: { bookChunks?: string[]; lang?: string } = {},
 ): Promise<MentorReply> {
   const hasImage = messages.some((m) => m.image);
   if (hasImage && !visionSupported()) {
@@ -120,7 +124,7 @@ export async function getMentorReply(
     raw = mockReply(messages);
   } else {
     try {
-      raw = await callLlm(messages, opts.bookChunks ?? []);
+      raw = await callLlm(messages, opts.bookChunks ?? [], opts.lang ?? "ru");
     } catch (err) {
       console.error("mentor LLM error:", err);
       raw =

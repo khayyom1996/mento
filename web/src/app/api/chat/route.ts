@@ -5,7 +5,7 @@ import * as store from "@/lib/store";
 import type { ChatMessage, StoredMessage } from "@/lib/types";
 
 export async function POST(req: Request) {
-  let body: { messages?: ChatMessage[]; topicId?: string } = {};
+  let body: { messages?: ChatMessage[]; topicId?: string; lang?: string } = {};
   try {
     body = await req.json();
   } catch {
@@ -14,6 +14,7 @@ export async function POST(req: Request) {
 
   const messages = body.messages;
   const topicId = body.topicId;
+  const lang = body.lang === "kk" ? "kk" : "ru";
 
   if (!Array.isArray(messages) || messages.length === 0) {
     return NextResponse.json({ error: "messages[] is required" }, { status: 400 });
@@ -27,7 +28,7 @@ export async function POST(req: Request) {
       ? retrieveChunks(book.chunks, lastUser?.content ?? "")
       : [];
 
-    const { reply, solved } = await getMentorReply(messages, { bookChunks });
+    const { reply, solved } = await getMentorReply(messages, { bookChunks, lang });
 
     // Сохраняем новое сообщение ученика и ответ ментора в историю.
     const toStore: StoredMessage[] = [];
