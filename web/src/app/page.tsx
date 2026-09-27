@@ -158,6 +158,25 @@ export default function Home() {
         </div>
       </section>
 
+      {/* ===== Для кого ===== */}
+      <section className="bg-white py-16">
+        <div className="mx-auto max-w-6xl px-4">
+          <h2 className="text-center text-3xl font-bold">{t("who.title")}</h2>
+          <div className="mt-10 grid gap-6 md:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200 bg-gradient-to-br from-indigo-50 to-white p-6">
+              <p className="text-4xl">🧑‍🎓</p>
+              <h3 className="mt-3 text-lg font-semibold">{t("who.student.title")}</h3>
+              <p className="mt-1.5 text-slate-600">{t("who.student.text")}</p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-gradient-to-br from-emerald-50 to-white p-6">
+              <p className="text-4xl">👨‍👩‍👧</p>
+              <h3 className="mt-3 text-lg font-semibold">{t("who.parent.title")}</h3>
+              <p className="mt-1.5 text-slate-600">{t("who.parent.text")}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* ===== Прогресс ===== */}
       <section className="mx-auto max-w-6xl px-4 py-16">
         <div className="grid items-center gap-10 lg:grid-cols-2">

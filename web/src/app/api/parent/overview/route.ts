@@ -14,6 +14,7 @@ export async function GET() {
     include: {
       forest: true,
       chats: { orderBy: { createdAt: "asc" }, include: { progress: true } },
+      rewards: { orderBy: { createdAt: "asc" } },
     },
   });
 

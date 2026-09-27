@@ -28,6 +28,7 @@ model Child {
   parent     User     @relation(fields: [parentId], references: [id], onDelete: Cascade)
   chats      Chat[]
   forest     Forest?
+  rewards    Reward[]
   createdAt  DateTime @default(now())
 }
 
@@ -77,4 +78,15 @@ model Forest {
   streak         Int      @default(0)
   lastActiveDate String?
   masteredTopics String[] @default([])
+}
+
+model Reward {
+  id        String   @id @default(cuid())
+  childId   String
+  child     Child    @relation(fields: [childId], references: [id], onDelete: Cascade)
+  title     String
+  emoji     String   @default("🎁")
+  cost      Int
+  claimed   Boolean  @default(false)
+  createdAt DateTime @default(now())
 }

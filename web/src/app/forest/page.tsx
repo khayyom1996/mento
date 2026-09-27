@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useLang } from "@/components/LanguageProvider";
+import KidTabs from "@/components/KidTabs";
 import { topicName } from "@/lib/i18n";
 import { FOREST_ANIMALS, levelForXp, unlockedCount } from "@/lib/progress";
 import { chatDisplayTitle } from "@/lib/subjects";
@@ -56,7 +57,8 @@ export default function ForestPage() {
   const pct = Math.min(100, Math.round((xpInLevel / 60) * 100));
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-10">
+    <div className="mx-auto max-w-3xl px-4 py-6">
+      <KidTabs />
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold">{t("forest.title")}</h1>
         <Link href="/chat" className="text-sm font-medium text-indigo-600 hover:underline">

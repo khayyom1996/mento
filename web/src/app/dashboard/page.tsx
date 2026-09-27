@@ -18,6 +18,7 @@ interface ChildOverview {
     grade: string;
     progress: { topicId: string; status: string }[];
   }[];
+  rewards: { id: string; title: string; emoji: string; cost: number; claimed: boolean }[];
 }
 
 const statusMeta: Record<string, string> = {
@@ -37,6 +38,10 @@ export default function DashboardPage() {
   const [pin, setPin] = useState("");
   const [createdCode, setCreatedCode] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [rewardChild, setRewardChild] = useState<string | null>(null);
+  const [rewardTitle, setRewardTitle] = useState("");
+  const [rewardEmoji, setRewardEmoji] = useState("🎁");
+  const [rewardCost, setRewardCost] = useState("3");
 
   async function load() {
     const res = await fetch("/api/parent/overview");
@@ -70,6 +75,23 @@ export default function DashboardPage() {
     setShowAdd(false);
     setName("");
     setPin("");
+    load();
+  }
+
+  async function addReward(e: React.FormEvent) {
+    e.preventDefault();
+    if (!rewardChild || !rewardTitle.trim()) return;
+    await fetch("/api/rewards", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        childId: rewardChild,
+        title: rewardTitle,
+        emoji: rewardEmoji,
+        cost: Number(rewardCost),
+      }),
+    });
+    setRewardChild(null);
     load();
   }
 
@@ -146,6 +168,61 @@ export default function DashboardPage() {
                     </div>
                   ))}
                 </div>
+              )}
+
+              <h3 className="mt-5 text-sm font-semibold text-slate-500">{t("reward.title")}</h3>
+              {child.rewards.length === 0 ? (
+                <p className="mt-1 text-xs text-slate-400">{t("reward.empty")}</p>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {child.rewards.map((r) => (
+                    <span
+                      key={r.id}
+                      className={`rounded-full px-3 py-1 text-sm font-medium ${
+                        r.claimed ? "bg-emerald-100 text-emerald-700" : "bg-indigo-50 text-indigo-700"
+                      }`}
+                    >
+                      {r.emoji} {r.title} · {t("reward.cost_short", { n: r.cost })}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {rewardChild === child.id ? (
+                <form onSubmit={addReward} className="mt-3 flex flex-wrap gap-2">
+                  <input
+                    value={rewardEmoji}
+                    onChange={(e) => setRewardEmoji(e.target.value)}
+                    className="w-14 rounded-lg border border-slate-300 px-2 py-1.5 text-center text-sm"
+                  />
+                  <input
+                    value={rewardTitle}
+                    onChange={(e) => setRewardTitle(e.target.value)}
+                    placeholder={t("reward.name")}
+                    className="h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm"
+                  />
+                  <input
+                    value={rewardCost}
+                    onChange={(e) => setRewardCost(e.target.value)}
+                    type="number"
+                    min={1}
+                    className="w-20 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                  <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white">
+                    {t("chat.create")}
+                  </button>
+                </form>
+              ) : (
+                <button
+                  onClick={() => {
+                    setRewardChild(child.id);
+                    setRewardTitle("");
+                    setRewardEmoji("🎁");
+                    setRewardCost("3");
+                  }}
+                  className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  {t("reward.add")}
+                </button>
               )}
             </div>
           ))}
