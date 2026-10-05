@@ -45,12 +45,28 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   await repo.addMessage(id, "assistant", reply);
 
   await repo.recordUserMessage(session.childId, id, topicId);
-  if (solved) await repo.recordSolved(session.childId, id, topicId);
+
+  let solvedResult: { combo: number; xpGain: number; coinsGain: number } | null = null;
+  if (solved) {
+    solvedResult = await repo.recordSolved(session.childId, id, topicId);
+  } else {
+    await repo.resetCombo(session.childId);
+  }
+
+  const questCompleted = await repo.completeQuestIfNeeded(session.childId);
 
   const [forest, detail] = await Promise.all([
     repo.getForest(session.childId),
     repo.getChatDetail(id),
   ]);
 
-  return NextResponse.json({ reply, solved, forest, progress: detail?.progress ?? [] });
+  return NextResponse.json({
+    reply,
+    solved,
+    forest,
+    progress: detail?.progress ?? [],
+    combo: forest.combo,
+    questCompleted,
+    reward: solvedResult ? { xp: solvedResult.xpGain, coins: solvedResult.coinsGain } : null,
+  });
 }

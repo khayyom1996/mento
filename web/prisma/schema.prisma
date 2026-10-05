@@ -78,6 +78,16 @@ model Forest {
   streak         Int      @default(0)
   lastActiveDate String?
   masteredTopics String[] @default([])
+  coins          Int      @default(0)
+  petEmoji       String   @default("🦊")
+  petHat         String?
+  ownedHats      String[] @default([])
+  avatar         String?
+  color          String   @default("indigo")
+  combo          Int      @default(0)
+  questDone      String   @default("")
+  onboarded      Boolean  @default(false)
+  nickname       String?
 }
 
 model Reward {

@@ -9,6 +9,7 @@ import { useLang } from "@/components/LanguageProvider";
 import { topicName } from "@/lib/i18n";
 import { CHAT_TEMPLATES, chatDisplayTitle } from "@/lib/subjects";
 import { levelForXp } from "@/lib/progress";
+import { hatEmoji, petMood } from "@/lib/game";
 import type { TopicProgress } from "@/lib/types";
 
 interface ChatItem {
@@ -24,6 +25,24 @@ interface Msg {
   role: "user" | "assistant";
   content: string;
 }
+
+interface GameInfo {
+  forest: {
+    petEmoji: string;
+    petHat: string | null;
+    coins: number;
+    combo: number;
+    onboarded: boolean;
+    xp: number;
+    streak: number;
+    avatar: string | null;
+    nickname: string | null;
+  };
+  rank: { key: string; emoji: string };
+}
+
+const PETS = ["🦊", "🐰", "🦉", "🐱", "🐼", "🐧", "🦄", "🐢"];
+const AVATARS = ["🦸", "🧑‍🚀", "🧙", "🐯", "🦁", "🐺", "🦖", "🐲"];
 
 const DEFAULT_QUICK_REPLIES = ["qr.hint", "qr.simpler", "qr.check", "qr.dont_understand"];
 
@@ -69,6 +88,8 @@ const statusDot: Record<string, string> = {
   not_started: "bg-slate-300",
 };
 
+const CONFETTI = ["🎉", "⭐", "🎊", "🌟", "💫", "✨", "🏆", "🥳"];
+
 export default function ChatPage() {
   const { t, lang } = useLang();
   const router = useRouter();
@@ -77,6 +98,7 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [progress, setProgress] = useState<TopicProgress[]>([]);
   const [forest, setForest] = useState({ xp: 0, level: 1, streak: 0 });
+  const [game, setGame] = useState<GameInfo | null>(null);
   const [book, setBook] = useState<{ fileName: string | null }>({ fileName: null });
   const [topicId, setTopicId] = useState("");
   const [input, setInput] = useState("");
@@ -85,8 +107,15 @@ export default function ChatPage() {
   const [bookLoading, setBookLoading] = useState(false);
   const [bookError, setBookError] = useState("");
   const [celebrate, setCelebrate] = useState(false);
+  const [combo, setCombo] = useState(0);
+  const [questToast, setQuestToast] = useState(false);
   const [micOn, setMicOn] = useState(false);
   const [canSpeak, setCanSpeak] = useState(false);
+  const [timerOn, setTimerOn] = useState(false);
+  const [timerLeft, setTimerLeft] = useState(600);
+  const [showOnboard, setShowOnboard] = useState(false);
+  const [petChoice, setPetChoice] = useState("🦊");
+  const [avatarChoice, setAvatarChoice] = useState("🦸");
   const bottomRef = useRef<HTMLDivElement>(null);
   const bookInputRef = useRef<HTMLInputElement>(null);
 
@@ -99,6 +128,34 @@ export default function ChatPage() {
       ),
     );
   }, []);
+
+  useEffect(() => {
+    if (!timerOn) return;
+    const id = setInterval(() => {
+      setTimerLeft((s) => {
+        if (s <= 1) {
+          setTimerOn(false);
+          return 600;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [timerOn]);
+
+  async function loadGame() {
+    const res = await fetch("/api/game");
+    if (res.status === 401) {
+      router.push("/login");
+      return;
+    }
+    const d: GameInfo = await res.json();
+    setGame(d);
+    setCombo(d.forest.combo);
+    setPetChoice(d.forest.petEmoji);
+    setAvatarChoice(d.forest.avatar ?? "🦸");
+    if (!d.forest.onboarded) setShowOnboard(true);
+  }
 
   async function loadChats(selectId?: string) {
     const res = await fetch("/api/chats");
@@ -125,11 +182,7 @@ export default function ChatPage() {
     );
     setProgress(data.chat.progress ?? []);
     setBook({ fileName: data.chat.bookName ?? null });
-    setForest({
-      xp: data.forest.xp,
-      level: levelForXp(data.forest.xp),
-      streak: data.forest.streak,
-    });
+    setForest({ xp: data.forest.xp, level: levelForXp(data.forest.xp), streak: data.forest.streak });
     const p = data.chat.progress ?? [];
     const active =
       p.find((x: TopicProgress) => x.status === "in_progress") ??
@@ -139,6 +192,7 @@ export default function ChatPage() {
   }
 
   useEffect(() => {
+    loadGame();
     loadChats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -180,10 +234,16 @@ export default function ChatPage() {
       ]);
       if (data.progress) setProgress(data.progress);
       if (data.forest) setForest({ ...data.forest, level: levelForXp(data.forest.xp) });
+      if (typeof data.combo === "number") setCombo(data.combo);
       if (data.solved) {
         setCelebrate(true);
         setTimeout(() => setCelebrate(false), 2500);
       }
+      if (data.questCompleted) {
+        setQuestToast(true);
+        setTimeout(() => setQuestToast(false), 3000);
+      }
+      loadGame();
       loadChats(activeId);
     } catch {
       setMessages((prev) => [
@@ -193,6 +253,14 @@ export default function ChatPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  function speak(text: string) {
+    if (typeof window === "undefined" || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
+    window.speechSynthesis.speak(u);
   }
 
   function startSpeech() {
@@ -213,6 +281,16 @@ export default function ChatPage() {
     rec.onerror = () => setMicOn(false);
     setMicOn(true);
     rec.start();
+  }
+
+  async function finishOnboard() {
+    await fetch("/api/game/onboard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ petEmoji: petChoice, avatar: avatarChoice }),
+    });
+    setShowOnboard(false);
+    loadGame();
   }
 
   async function createChat(subject: string, grade: string) {
@@ -250,6 +328,9 @@ export default function ChatPage() {
   const activeChat = chats.find((c) => c.id === activeId);
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
   const quickReplies = suggestReplies(lastAssistant);
+  const mood = petMood(forest.streak, combo, celebrate);
+  const mm = String(Math.floor(timerLeft / 60)).padStart(2, "0");
+  const ss = String(timerLeft % 60).padStart(2, "0");
 
   return (
     <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-6xl flex-col px-3 py-3">
@@ -257,7 +338,7 @@ export default function ChatPage() {
 
       <div className="flex flex-1 gap-3 overflow-hidden">
         {/* Список чатов */}
-        <aside className="flex w-60 shrink-0 flex-col rounded-xl border border-slate-200 bg-white sm:w-72">
+        <aside className="flex w-56 shrink-0 flex-col rounded-xl border border-slate-200 bg-white sm:w-72">
           <div className="flex items-center justify-between border-b border-slate-100 px-3 py-3">
             <p className="text-sm font-semibold">{t("chat.chats")}</p>
             <button
@@ -302,16 +383,38 @@ export default function ChatPage() {
             <>
               <div className="border-b border-slate-100 px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <p className="font-semibold">{chatDisplayTitle(activeChat.subject, activeChat.grade, lang)}</p>
-                  <Link
-                    href="/forest"
-                    className="flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
-                  >
-                    🌲 {t("chat.level_short")} {forest.level} · {forest.xp} XP · 🔥 {forest.streak}
-                  </Link>
+                  <div className="flex items-center gap-3">
+                    <div className="relative">
+                      <span className="text-3xl">{game?.forest.petEmoji ?? "🦊"}</span>
+                      {game?.forest.petHat && (
+                        <span className="absolute -right-2 -top-1 text-lg">{hatEmoji(game.forest.petHat)}</span>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-semibold">
+                        {t("chat.mentor")} {mood}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {chatDisplayTitle(activeChat.subject, activeChat.grade, lang)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {combo >= 2 && (
+                      <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-semibold text-orange-700">
+                        {t("chat.combo", { n: combo })}
+                      </span>
+                    )}
+                    <Link
+                      href="/forest"
+                      className="flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      🌲 {forest.level} · {forest.xp} XP · 🪙 {game?.forest.coins ?? 0}
+                    </Link>
+                  </div>
                 </div>
 
-                <div className="mt-3 flex flex-wrap gap-2">
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   {progress.map((p) => (
                     <button
                       key={p.topicId}
@@ -329,19 +432,21 @@ export default function ChatPage() {
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                  <input
-                    ref={bookInputRef}
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    hidden
-                    onChange={onBookFile}
-                  />
+                  <input ref={bookInputRef} type="file" accept="application/pdf,.pdf" hidden onChange={onBookFile} />
                   <button
                     onClick={() => bookInputRef.current?.click()}
                     disabled={bookLoading}
                     className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                   >
                     {bookLoading ? t("chat.uploading") : t("chat.upload_book")}
+                  </button>
+                  <button
+                    onClick={() => setTimerOn((v) => !v)}
+                    className={`rounded-lg border px-3 py-1.5 font-medium ${
+                      timerOn ? "border-red-300 bg-red-50 text-red-700" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {timerOn ? `${t("chat.timer_off")} ${mm}:${ss}` : t("chat.timer")}
                   </button>
                   {book.fileName ? (
                     <span className="text-emerald-700">✓ {book.fileName}</span>
@@ -363,14 +468,23 @@ export default function ChatPage() {
                 {messages.map((m) => (
                   <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                     <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                      className={`group max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
                         m.role === "user" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-800"
                       }`}
                     >
                       {m.role === "user" ? (
                         <p className="whitespace-pre-wrap">{m.content}</p>
                       ) : (
-                        <Markdown>{m.content}</Markdown>
+                        <>
+                          <Markdown>{m.content}</Markdown>
+                          <button
+                            onClick={() => speak(m.content)}
+                            className="mt-1 text-xs text-slate-400 hover:text-indigo-600"
+                            title={t("chat.tts")}
+                          >
+                            🔊
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -436,6 +550,7 @@ export default function ChatPage() {
         </section>
       </div>
 
+      {/* Новый чат */}
       {showNew && (
         <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6">
@@ -465,13 +580,82 @@ export default function ChatPage() {
         </div>
       )}
 
-      {celebrate && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="rounded-2xl bg-white p-8 text-center shadow-xl">
-            <p className="text-5xl">🎉</p>
-            <p className="mt-3 text-xl font-bold">{t("celeb.title")}</p>
-            <p className="mt-1 text-slate-500">{t("celeb.text")}</p>
+      {/* Онбординг */}
+      {showOnboard && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6">
+            <h2 className="text-xl font-bold">
+              {game?.forest.petEmoji ?? "🦊"} {t("onboard.title")}
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">{t("onboard.text")}</p>
+
+            <p className="mt-4 text-sm font-medium text-slate-700">{t("onboard.pet")}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {PETS.map((p) => (
+                <button
+                  key={p}
+                  onClick={() => setPetChoice(p)}
+                  className={`flex h-12 w-12 items-center justify-center rounded-xl border text-2xl ${
+                    petChoice === p ? "border-indigo-600 bg-indigo-50" : "border-slate-200"
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            <p className="mt-4 text-sm font-medium text-slate-700">{t("onboard.avatar")}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {AVATARS.map((a) => (
+                <button
+                  key={a}
+                  onClick={() => setAvatarChoice(a)}
+                  className={`flex h-12 w-12 items-center justify-center rounded-xl border text-2xl ${
+                    avatarChoice === a ? "border-indigo-600 bg-indigo-50" : "border-slate-200"
+                  }`}
+                >
+                  {a}
+                </button>
+              ))}
+            </div>
+
+            <button
+              onClick={finishOnboard}
+              className="mt-5 h-11 w-full rounded-xl bg-indigo-600 font-bold text-white hover:bg-indigo-700"
+            >
+              {t("onboard.start")}
+            </button>
           </div>
+        </div>
+      )}
+
+      {/* Празднование */}
+      {celebrate && (
+        <div className="pointer-events-none fixed inset-0 z-30 overflow-hidden">
+          {Array.from({ length: 14 }).map((_, i) => (
+            <span
+              key={i}
+              className="confetti-piece"
+              style={{ left: `${5 + i * 6.5}%`, animationDelay: `${(i % 5) * 0.12}s` }}
+            >
+              {CONFETTI[i % CONFETTI.length]}
+            </span>
+          ))}
+          <div className="flex h-full items-center justify-center p-4">
+            <div className="pop-in rounded-2xl bg-white p-8 text-center shadow-xl">
+              <p className="text-5xl">🎉</p>
+              <p className="mt-3 text-xl font-bold">{t("celeb.title")}</p>
+              <p className="mt-1 text-slate-500">{t("celeb.text")}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Квест выполнен */}
+      {questToast && (
+        <div className="fixed bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-2xl bg-indigo-600 px-5 py-3 text-center text-white shadow-xl">
+          <p className="font-bold">🎯 {t("quest.done")}</p>
+          <p className="text-xs">{t("quest.reward")}</p>
         </div>
       )}
     </div>

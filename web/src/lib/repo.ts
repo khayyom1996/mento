@@ -1,5 +1,6 @@
 import { prisma } from "./db";
 import { findTemplate } from "./subjects";
+import { QUEST_GOAL, SHOP } from "./game";
 
 // --- чаты ---
 
@@ -107,8 +108,18 @@ export async function recordUserMessage(childId: string, chatId: string, topicId
 }
 
 export async function recordSolved(childId: string, chatId: string, topicId?: string) {
+  const forest = await getForest(childId);
+  const combo = forest.combo + 1;
+
   let xpGain = 10;
+  let coinsGain = 5;
   let masteredTopics: string[] | undefined;
+
+  // бонус за комбо (3 / 5 / 10 подряд без ошибок)
+  if (combo === 3 || combo === 5 || combo === 10) {
+    xpGain += 10;
+    coinsGain += 5;
+  }
 
   if (topicId) {
     const p = await prisma.progress.findUnique({
@@ -116,8 +127,8 @@ export async function recordSolved(childId: string, chatId: string, topicId?: st
     });
     if (p && p.status !== "mastered") {
       await prisma.progress.update({ where: { id: p.id }, data: { status: "mastered" } });
-      xpGain = 30; // 10 за решение + 20 за новую освоенную тему
-      const forest = await getForest(childId);
+      xpGain += 20; // бонус за новую освоенную тему
+      coinsGain += 10;
       if (!forest.masteredTopics.includes(topicId)) {
         masteredTopics = [...forest.masteredTopics, topicId];
       }
@@ -126,6 +137,89 @@ export async function recordSolved(childId: string, chatId: string, topicId?: st
 
   await prisma.forest.update({
     where: { childId },
-    data: { xp: { increment: xpGain }, ...(masteredTopics ? { masteredTopics } : {}) },
+    data: {
+      xp: { increment: xpGain },
+      coins: { increment: coinsGain },
+      combo,
+      ...(masteredTopics ? { masteredTopics } : {}),
+    },
+  });
+
+  return { combo, xpGain, coinsGain };
+}
+
+export async function resetCombo(childId: string) {
+  await prisma.forest.update({ where: { childId }, data: { combo: 0 } });
+}
+
+export async function tasksToday(childId: string): Promise<number> {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const chats = await prisma.chat.findMany({ where: { childId }, select: { id: true } });
+  const ids = chats.map((c) => c.id);
+  if (!ids.length) return 0;
+  return prisma.message.count({
+    where: { chatId: { in: ids }, role: "user", createdAt: { gte: start } },
+  });
+}
+
+export async function completeQuestIfNeeded(childId: string): Promise<boolean> {
+  const forest = await getForest(childId);
+  const today = todayStr();
+  if (forest.questDone === today) return false;
+  const n = await tasksToday(childId);
+  if (n < QUEST_GOAL) return false;
+  await prisma.forest.update({
+    where: { childId },
+    data: { questDone: today, xp: { increment: 10 }, coins: { increment: 10 } },
+  });
+  return true;
+}
+
+export async function buyHat(childId: string, hatId: string): Promise<{ ok: boolean; error?: string }> {
+  const item = SHOP.find((s) => s.id === hatId);
+  if (!item) return { ok: false, error: "not_found" };
+  const forest = await getForest(childId);
+  if (forest.ownedHats.includes(hatId)) return { ok: false, error: "owned" };
+  if (forest.coins < item.price) return { ok: false, error: "no_coins" };
+  await prisma.forest.update({
+    where: { childId },
+    data: {
+      coins: { decrement: item.price },
+      ownedHats: [...forest.ownedHats, hatId],
+      petHat: hatId,
+    },
+  });
+  return { ok: true };
+}
+
+export async function equipHat(childId: string, hatId: string | null): Promise<{ ok: boolean; error?: string }> {
+  if (!hatId) {
+    await prisma.forest.update({ where: { childId }, data: { petHat: null } });
+    return { ok: true };
+  }
+  const forest = await getForest(childId);
+  if (!forest.ownedHats.includes(hatId)) return { ok: false, error: "not_owned" };
+  await prisma.forest.update({ where: { childId }, data: { petHat: hatId } });
+  return { ok: true };
+}
+
+export async function updateProfile(
+  childId: string,
+  data: { avatar?: string; color?: string; nickname?: string },
+): Promise<void> {
+  const patch: Record<string, string> = {};
+  if (data.avatar !== undefined) patch.avatar = data.avatar;
+  if (data.color !== undefined) patch.color = data.color;
+  if (data.nickname !== undefined) patch.nickname = data.nickname;
+  if (Object.keys(patch).length) {
+    await prisma.forest.update({ where: { childId }, data: patch });
+  }
+}
+
+export async function onboardChild(childId: string, petEmoji: string, avatar: string): Promise<void> {
+  await prisma.forest.update({
+    where: { childId },
+    data: { petEmoji, avatar, onboarded: true },
   });
 }

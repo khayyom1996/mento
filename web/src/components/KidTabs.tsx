@@ -8,6 +8,7 @@ const tabs = [
   { href: "/chat", key: "tab.chats", icon: "💬" },
   { href: "/forest", key: "tab.forest", icon: "🌲" },
   { href: "/rewards", key: "tab.rewards", icon: "🎁" },
+  { href: "/achievements", key: "tab.ach", icon: "🏆" },
 ];
 
 export default function KidTabs() {
