@@ -32,7 +32,7 @@ if (existingParent.rows.length) {
 }
 
 // --- ученик (пересоздаём) ---
-const familyCode = "MENTOR-DEMO";
+const familyCode = "MENTO-DEMO";
 await client.query('DELETE FROM "Child" WHERE "familyCode"=$1', [familyCode]);
 
 const childId = crypto.randomUUID();
@@ -136,7 +136,7 @@ for (const [role, content] of messages) {
 
 console.log("✅ Демо-ученик создан");
 console.log("   Родитель:  demo.parent@mentor.kz / demo1234");
-console.log("   Ученик:    код MENTOR-DEMO, PIN 1111");
+console.log("   Ученик:    код MENTO-DEMO, PIN 1111");
 console.log("   XP 720 · стрик 21 · монет 480 · комбо 7 · 12 тем · 6 шапок");
 
 await client.end();

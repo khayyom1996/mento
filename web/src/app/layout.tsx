@@ -6,7 +6,7 @@ import Footer from "@/components/Footer";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Mentor — AI-ментор для школьников",
+  title: "Mento — AI-ментор для школьников",
   description:
     "AI-ментор, который не решает задачи за ребёнка, а учит думать. По школьной программе Казахстана, с прозрачным прогрессом для родителя.",
 };

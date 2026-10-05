@@ -82,7 +82,7 @@ export default function LoginPage() {
                 <input
                   value={familyCode}
                   onChange={(e) => setFamilyCode(e.target.value)}
-                  placeholder="MENTOR-XXXXXX"
+                  placeholder="MENTO-XXXXXX"
                   className="h-11 w-full rounded-xl border border-slate-300 px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
                 />
               </div>

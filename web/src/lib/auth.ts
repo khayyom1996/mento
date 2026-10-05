@@ -92,7 +92,7 @@ function generateFamilyCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
   for (let i = 0; i < 6; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return `MENTOR-${code}`;
+  return `MENTO-${code}`;
 }
 
 export async function createChild(

@@ -56,7 +56,7 @@ export default function Header() {
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
             M
           </span>
-          Mentor
+          Mento
         </Link>
 
         {/* Desktop */}
