@@ -320,7 +320,7 @@ async function streamViaFirebaseAI(
   ctx: MentorContext,
   onDelta: (chunk: string) => void,
 ): Promise<MentorReply> {
-  const ai = getFirebaseServerAI();
+  const ai = await getFirebaseServerAI();
   if (!ai) throw new Error("FIREBASE_AI_NOT_CONFIGURED");
 
   const modelName = process.env.FIREBASE_AI_MODEL || "gemini-3-flash-preview";

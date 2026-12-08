@@ -1,17 +1,27 @@
-import { getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from "firebase/app";
+import {
+  deleteApp,
+  getApps,
+  initializeApp,
+  initializeServerApp,
+  type FirebaseApp,
+  type FirebaseOptions,
+} from "firebase/app";
 import { AgentPlatformBackend, getAI, type AI } from "firebase/ai";
+import { getAppCheck } from "firebase-admin/app-check";
+import { firebaseAdminConfigured, getAdminApp } from "./firebase-admin";
 
 const AI_APP_NAME = "mento-ai-server";
 
 const globalForAI = globalThis as unknown as {
   mentoFirebaseAI?: AI;
+  mentoServerApp?: FirebaseApp;
+  mentoAppCheckExp?: number;
 };
 
 /**
  * Читает конфигурацию Firebase-приложения:
  * 1) автоматически из FIREBASE_WEBAPP_CONFIG на Firebase App Hosting;
  * 2) из NEXT_PUBLIC_FIREBASE_* в .env.local при локальном запуске.
- * Отдельный GEMINI_API_KEY не нужен — всё управляется внутри Firebase AI Logic.
  */
 function resolveFirebaseWebConfig(): FirebaseOptions | null {
   let fromHosting: Partial<FirebaseOptions> = {};
@@ -44,18 +54,56 @@ export function firebaseAIConfigured(): boolean {
   return resolveFirebaseWebConfig() !== null;
 }
 
-export function getFirebaseServerAI(): AI | null {
-  if (globalForAI.mentoFirebaseAI) return globalForAI.mentoFirebaseAI;
+/**
+ * Возвращает экземпляр Firebase AI Logic (Agent Platform Gemini API).
+ * Если настроен Firebase Admin SDK (на App Hosting или через Service Account локально),
+ * автоматически выпускает и кэширует серверный Firebase App Check токен через
+ * `initializeServerApp(config, { appCheckToken })`, чтобы проходить App Check enforcement!
+ */
+export async function getFirebaseServerAI(): Promise<AI | null> {
   const config = resolveFirebaseWebConfig();
-  if (!config) return null;
+  if (!config || !config.appId) return null;
 
-  let app: FirebaseApp;
-  const existing = getApps().find((a) => a.name === AI_APP_NAME);
-  app = existing ?? initializeApp(config, AI_APP_NAME);
+  const now = Date.now();
+  if (
+    globalForAI.mentoFirebaseAI &&
+    (!globalForAI.mentoAppCheckExp || globalForAI.mentoAppCheckExp > now + 5 * 60 * 1000)
+  ) {
+    return globalForAI.mentoFirebaseAI;
+  }
 
   const location =
     process.env.FIREBASE_AI_LOCATION || process.env.NEXT_PUBLIC_FIREBASE_AI_LOCATION || "global";
+
+  // 1) Пробуем выпустить настоящий App Check токен через Firebase Admin SDK
+  if (firebaseAdminConfigured()) {
+    try {
+      const ttlMillis = 60 * 60 * 1000; // 1 час
+      const { token } = await getAppCheck(getAdminApp()).createToken(config.appId, { ttlMillis });
+
+      if (globalForAI.mentoServerApp) {
+        await deleteApp(globalForAI.mentoServerApp).catch(() => {});
+      }
+
+      const serverApp = initializeServerApp(config, { appCheckToken: token });
+      const ai = getAI(serverApp, { backend: new AgentPlatformBackend(location) });
+      globalForAI.mentoServerApp = serverApp;
+      globalForAI.mentoFirebaseAI = ai;
+      globalForAI.mentoAppCheckExp = now + ttlMillis;
+      return ai;
+    } catch (err) {
+      console.warn(
+        "App Check server token minting failed (falling back to plain FirebaseApp):",
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  // 2) Fallback без App Check токена (работает, если App Check enforcement выключен)
+  const existing = getApps().find((a) => a.name === AI_APP_NAME);
+  const app = existing ?? initializeApp(config, AI_APP_NAME);
   const ai = getAI(app, { backend: new AgentPlatformBackend(location) });
   globalForAI.mentoFirebaseAI = ai;
+  globalForAI.mentoAppCheckExp = undefined;
   return ai;
 }
