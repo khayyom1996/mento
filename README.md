@@ -1,56 +1,23 @@
-# Mento — AI-ментор для школьников (Казахстан)
+# Mento.kz — AI-ментор для школьников (5–9 классы)
 
-> Mento.kz
+> Русский · Қазақша · Тоҷикӣ
 
-Веб-сервис: AI-ментор, который **не решает задачи за ребёнка, а направляет и учит думать** — по школьной программе Казахстана, с прозрачным дашбордом и уведомлениями для родителя.
-
-## Статус
-MVP: реальная авторизация (родитель + ученик), PostgreSQL, Redis-сессии, Docker-инфраструктура, чат-мессенджер с отдельным чатом на каждый предмет (своя PDF-книга или авто-темы) и прогрессом по каждому предмету для ученика и родителя.
+Веб-приложение: персональный AI-ментор, который **не решает задачи за ребёнка, а пошагово доносит тему до понимания** — с фото задач, формулами KaTeX, PDF-учебниками и прозрачным кабинетом для родителя.
 
 ## Стек
-- **Next.js 16** (App Router) · TypeScript · Tailwind
-- **PostgreSQL + Prisma 7** (данные)
-- **Redis** (сессии)
-- **DeepSeek** (LLM, OpenAI-совместимый API)
-- **Docker Compose** (Postgres + Redis)
-- i18n: русский / қазақша
+- **Next.js 16** (App Router) · React 19 · TypeScript · Tailwind CSS v4 · KaTeX
+- **Firebase Auth** (родитель: Email/Password и Google; ученик: код `MENTO-XXXXXX` + PIN)
+- **Cloud Firestore** (профили, предметы, сообщения, прогресс понимания `0/3..3/3`, статус `stuck` и подсказки)
+- **Firebase AI Logic — Agent Platform Gemini API** (`gemini-3-flash-preview`, стриминг + нативный Vision для фото задач)
+- **Firebase App Hosting** (`mento-90f96` → `https://mento.kz`)
 
-## Запуск
-
+## Локальный запуск
 ```bash
-# 1. Поднять Postgres + Redis
-docker compose up -d
-
-# 2. Установить зависимости (автоматически сгенерит Prisma-клиент)
 cd web
 npm install
-
-# 3. Настроить окружение
-cp .env.example .env.local   # впиши MENTOR_API_KEY (DeepSeek)
-
-# 4. Применить схему БД (первый раз)
-npx prisma migrate dev
-
-# 5. Запустить
+cp .env.example .env.local   # заполни конфиг Firebase (и Service Account для локального Firestore)
 npm run dev                  # http://localhost:3000
 ```
 
-## Структура
-```
-mentor/
-├── docker-compose.yml   # Postgres + Redis
-├── docs/                # идея, стратегия, план
-└── web/                 # Next.js-приложение
-    ├── prisma/          # схема БД и миграции
-    └── src/
-        ├── app/         # страницы и API-роуты
-        ├── components/  # Header, Footer, LanguageProvider, Markdown
-        ├── generated/   # Prisma-клиент (генерится, не коммитится)
-        └── lib/         # db, redis, auth, repo, mentor, i18n, subjects, ...
-```
-
-## Модель данных
-`User` (родитель) → `Child` (ученик, вход по коду `MENTO-XXXXXX` + PIN) → `Chat` (предмет+класс) → `Message`, `Progress`, `Forest`, `Reward`.
-
-## Принцип продукта
-Ментор **никогда не выдаёт готовый ответ** — задаёт наводящие вопросы, даёт подсказки по нарастающей и проверяет понимание. Родитель видит прогресс по каждому предмету, ученик — свой «лес», который растёт по мере освоения тем.
+## Деплой на Firebase (`mento.kz`)
+Пошаговая инструкция — в [docs/firebase-deploy.md](docs/firebase-deploy.md).

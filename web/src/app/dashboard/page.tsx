@@ -1,10 +1,24 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { signOut } from "firebase/auth";
+import Icon from "@/components/Icon";
+import Modal from "@/components/game/Modal";
 import { useLang } from "@/components/LanguageProvider";
-import { topicName } from "@/lib/i18n";
-import { chatDisplayTitle } from "@/lib/subjects";
+import { useLearning } from "@/components/LearningProvider";
+import { pick, topicName } from "@/lib/i18n";
+import { chatDisplayTitle, subjectSymbol } from "@/lib/subjects";
+import { getFirebaseClientAuth } from "@/lib/firebase-client";
+
+interface ProgressItem {
+  topicId: string;
+  status: "mastered" | "in_progress" | "stuck" | "not_started";
+  attempts: number;
+  hints: number;
+  xp: number;
+}
 
 interface ChildOverview {
   id: string;
@@ -16,21 +30,17 @@ interface ChildOverview {
     id: string;
     subject: string;
     grade: string;
-    progress: { topicId: string; status: string }[];
+    bookName: string | null;
+    progress: ProgressItem[];
   }[];
-  rewards: { id: string; title: string; emoji: string; cost: number; claimed: boolean }[];
 }
-
-const statusMeta: Record<string, string> = {
-  mastered: "bg-emerald-100 text-emerald-700",
-  in_progress: "bg-sky-100 text-sky-700",
-  stuck: "bg-amber-100 text-amber-700",
-  not_started: "bg-slate-100 text-slate-600",
-};
 
 export default function DashboardPage() {
   const { t, lang } = useLang();
+  const p = <T,>(m: { ru: T; kk: T; tg: T }) => pick(lang, m);
   const router = useRouter();
+  const { refresh: refreshAuth } = useLearning();
+
   const [children, setChildren] = useState<ChildOverview[] | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState("");
@@ -38,10 +48,7 @@ export default function DashboardPage() {
   const [pin, setPin] = useState("");
   const [createdCode, setCreatedCode] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [rewardChild, setRewardChild] = useState<string | null>(null);
-  const [rewardTitle, setRewardTitle] = useState("");
-  const [rewardEmoji, setRewardEmoji] = useState("🎁");
-  const [rewardCost, setRewardCost] = useState("3");
+  const [submitting, setSubmitting] = useState(false);
 
   async function load() {
     const res = await fetch("/api/parent/overview");
@@ -54,265 +61,385 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
-    load();
+    void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function addChild(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    const res = await fetch("/api/children", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, grade, pin }),
-    });
-    if (!res.ok) {
-      setError(t("auth.error_required"));
+    if (!name.trim() || !/^\d{4}$/.test(pin)) {
+      setError(
+        p({
+          ru: "Укажите имя ребёнка и PIN-код из 4 цифр.",
+          kk: "Баланың атын және 4 саннан тұратын PIN-кодты енгізіңіз.",
+          tg: "Номи фарзанд ва PIN-коди 4-рақамаро ворид кунед.",
+        }),
+      );
       return;
     }
-    const data = await res.json();
-    setCreatedCode(data.familyCode);
-    setShowAdd(false);
-    setName("");
-    setPin("");
-    load();
-  }
-
-  async function addReward(e: React.FormEvent) {
-    e.preventDefault();
-    if (!rewardChild || !rewardTitle.trim()) return;
-    await fetch("/api/rewards", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        childId: rewardChild,
-        title: rewardTitle,
-        emoji: rewardEmoji,
-        cost: Number(rewardCost),
-      }),
-    });
-    setRewardChild(null);
-    load();
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/children", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), grade, pin }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setError(
+          d.error === "FIREBASE_NOT_CONFIGURED"
+            ? t("auth.error_firebase")
+            : t("auth.error_required"),
+        );
+        return;
+      }
+      const data = await res.json();
+      setCreatedCode(data.familyCode);
+      setShowAdd(false);
+      setName("");
+      setPin("");
+      await load();
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function logout() {
+    const fbAuth = getFirebaseClientAuth();
+    if (fbAuth) await signOut(fbAuth).catch(() => {});
     await fetch("/api/auth/logout", { method: "POST" });
+    await refreshAuth();
     router.push("/");
   }
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-10">
-      <div className="flex items-center justify-between">
+    <div className="standard-page parent-dashboard page-enter">
+      <div className="page-heading">
         <div>
-          <h1 className="text-2xl font-bold">{t("dash.title")}</h1>
-          <p className="mt-1 text-slate-600">{t("dash.subtitle")}</p>
+          <div className="eyebrow">
+            {p({
+              ru: "КАБИНЕТ РОДИТЕЛЯ · MENTO.KZ",
+              kk: "АТА-АНА КАБИНЕТІ · MENTO.KZ",
+              tg: "КАБИНЕТИ ВОЛИДАЙН · MENTO.KZ",
+            })}
+          </div>
+          <h1>
+            {p({
+              ru: "Прозрачный прогресс понимания",
+              kk: "Балаңыздың түсіну прогресі",
+              tg: "Пешравии шаффофи фаҳмиш",
+            })}
+          </h1>
+          <p>
+            {p({
+              ru: "Видно, какие темы ребёнок освоил сам, а где застрял и понадобились подсказки.",
+              kk: "Қай тақырып меңгерілгенін, ал қай жерде қолдау керегін көріңіз — кешкі жанжалсыз.",
+              tg: "Маълум аст, ки фарзанд кадом мавзӯъҳоро худаш фаҳмид ва дар куҷо кӯмак лозим шуд.",
+            })}
+          </p>
         </div>
-        <button onClick={logout} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-50">
-          {t("auth.logout")}
-        </button>
+        <div className="parent-head-actions">
+          <button className="button primary" onClick={() => setShowAdd(true)}>
+            <Icon name="plus" size={17} />
+            {t("dash.add_child")}
+          </button>
+          <button className="button secondary" onClick={logout}>
+            <Icon name="logout" size={16} />
+            {t("auth.logout")}
+          </button>
+        </div>
       </div>
 
       {children === null ? (
-        <p className="mt-10 text-slate-400">…</p>
+        <div className="game-notice loading" role="status">
+          <span className="loading-dot" />
+          {p({ ru: "Загружаем данные…", kk: "Деректер жүктелуде…", tg: "Боркунии маълумот…" })}
+        </div>
       ) : children.length === 0 ? (
-        <div className="mt-10 rounded-2xl border border-dashed border-slate-300 p-10 text-center">
-          <p className="text-slate-600">{t("dash.no_children")}</p>
-          <button
-            onClick={() => setShowAdd(true)}
-            className="mt-4 rounded-xl bg-indigo-600 px-5 py-2.5 font-semibold text-white hover:bg-indigo-700"
-          >
+        <div className="empty-state">
+          <Icon name="user" size={34} />
+          <h2>{t("dash.no_children")}</h2>
+          <p>
+            {p({
+              ru: "Создайте профиль ребёнка — система выдаст код входа (MENTO-XXXXXX) и PIN.",
+              kk: "Балаңызға профиль жасаңыз — біз кіруге арналған жеке код пен PIN береміз.",
+              tg: "Профили фарзандро созед — система коди вуруд (MENTO-XXXXXX) ва PIN медиҳад.",
+            })}
+          </p>
+          <button className="button primary" onClick={() => setShowAdd(true)}>
+            <Icon name="plus" size={17} />
             {t("dash.add_child")}
           </button>
         </div>
       ) : (
-        <div className="mt-8 space-y-6">
-          {children.map((child) => (
-            <div key={child.id} className="rounded-2xl border border-slate-200 bg-white p-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-lg font-bold">
-                    {child.name} · {child.grade} {t("grade.word")}
-                  </p>
-                  <p className="text-sm text-slate-500">
-                    {t("dash.family_code")}: <span className="font-mono font-semibold">{child.familyCode}</span>
-                  </p>
-                </div>
-                <div className="flex gap-3 text-sm">
-                  <span className="rounded-full bg-indigo-50 px-3 py-1 font-semibold text-indigo-700">
-                    {child.forest?.xp ?? 0} XP
-                  </span>
-                  <span className="rounded-full bg-amber-50 px-3 py-1 font-semibold text-amber-700">
-                    🔥 {child.forest?.streak ?? 0} {t("forest.streak_val", { n: child.forest?.streak ?? 0 }).replace(/\d+\s*/g, "")}
-                  </span>
-                </div>
-              </div>
+        <div className="parent-children-list">
+          {children.map((child) => {
+            const allTopics = child.chats.flatMap((c) =>
+              c.progress.map((item) => ({ ...item, subject: c.subject, grade: c.grade })),
+            );
+            const masteredCount = allTopics.filter((item) => item.status === "mastered").length;
+            const stuckTopics = allTopics.filter((item) => item.status === "stuck");
+            const totalHints = allTopics.reduce((acc, item) => acc + (item.hints || 0), 0);
+            const totalAttempts = allTopics.reduce((acc, item) => acc + (item.attempts || 0), 0);
 
-              <h3 className="mt-5 text-sm font-semibold text-slate-500">{t("dash.subjects")}</h3>
-              {child.chats.length === 0 ? (
-                <p className="mt-2 text-sm text-slate-400">{t("dash.no_chats")}</p>
-              ) : (
-                <div className="mt-3 space-y-3">
-                  {child.chats.map((chat) => (
-                    <div key={chat.id} className="rounded-xl border border-slate-100 p-4">
-                      <p className="font-medium">{chatDisplayTitle(chat.subject, chat.grade, lang)}</p>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {chat.progress.map((p) => (
-                          <span
-                            key={p.topicId}
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusMeta[p.status]}`}
-                          >
-                            {topicName(lang, p.topicId)}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <h3 className="mt-5 text-sm font-semibold text-slate-500">{t("reward.title")}</h3>
-              {child.rewards.length === 0 ? (
-                <p className="mt-1 text-xs text-slate-400">{t("reward.empty")}</p>
-              ) : (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {child.rewards.map((r) => (
-                    <span
-                      key={r.id}
-                      className={`rounded-full px-3 py-1 text-sm font-medium ${
-                        r.claimed ? "bg-emerald-100 text-emerald-700" : "bg-indigo-50 text-indigo-700"
-                      }`}
-                    >
-                      {r.emoji} {r.title} · {t("reward.cost_short", { n: r.cost })}
+            return (
+              <section key={child.id} className="parent-child-card">
+                <div className="parent-child-head">
+                  <div>
+                    <span className="eyebrow">
+                      {child.grade} {t("grade.word")} · {t("dash.family_code")}:{" "}
+                      <strong>{child.familyCode}</strong>
                     </span>
-                  ))}
+                    <h2>{child.name}</h2>
+                  </div>
+                  <div className="parent-child-metrics">
+                    <span className="stat-chip">
+                      <Icon name="check" size={15} />
+                      {masteredCount}{" "}
+                      {p({ ru: "освоено", kk: "меңгерілді", tg: "аз худ шуд" })}
+                    </span>
+                    <span className="stat-chip">
+                      <Icon name="flame" size={15} />
+                      {child.forest?.streak ?? 0}{" "}
+                      {p({ ru: "дн. подряд", kk: "күн", tg: "рӯз паиҳам" })}
+                    </span>
+                    <span className="stat-chip">
+                      <Icon name="bulb" size={15} />
+                      {totalHints} {p({ ru: "подсказок", kk: "кеңес", tg: "маслиҳат" })} ·{" "}
+                      {totalAttempts} {p({ ru: "шагов", kk: "қадам", tg: "қадам" })}
+                    </span>
+                  </div>
                 </div>
-              )}
-              {rewardChild === child.id ? (
-                <form onSubmit={addReward} className="mt-3 flex flex-wrap gap-2">
-                  <input
-                    value={rewardEmoji}
-                    onChange={(e) => setRewardEmoji(e.target.value)}
-                    className="w-14 rounded-lg border border-slate-300 px-2 py-1.5 text-center text-sm"
-                  />
-                  <input
-                    value={rewardTitle}
-                    onChange={(e) => setRewardTitle(e.target.value)}
-                    placeholder={t("reward.name")}
-                    className="h-10 flex-1 rounded-lg border border-slate-300 px-3 text-sm"
-                  />
-                  <input
-                    value={rewardCost}
-                    onChange={(e) => setRewardCost(e.target.value)}
-                    type="number"
-                    min={1}
-                    className="w-20 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-                  />
-                  <button type="submit" className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white">
-                    {t("chat.create")}
-                  </button>
-                </form>
-              ) : (
-                <button
-                  onClick={() => {
-                    setRewardChild(child.id);
-                    setRewardTitle("");
-                    setRewardEmoji("🎁");
-                    setRewardCost("3");
-                  }}
-                  className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
-                >
-                  {t("reward.add")}
-                </button>
-              )}
-            </div>
-          ))}
+
+                {stuckTopics.length > 0 && (
+                  <div className="parent-alert-box" role="status">
+                    <Icon name="info" size={18} />
+                    <div>
+                      <strong>
+                        {p({
+                          ru: "Темы, где ребёнок застрял:",
+                          kk: "Қай жерде көмек керек:",
+                          tg: "Мавзӯъҳое, ки фарзанд дармондааст:",
+                        })}
+                      </strong>
+                      <p>
+                        {stuckTopics
+                          .map(
+                            (st) =>
+                              `${topicName(lang, st.topicId)} (${st.hints} ${p({
+                                ru: "подск.",
+                                kk: "кеңес",
+                                tg: "масл.",
+                              })})`,
+                          )
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {child.chats.length === 0 ? (
+                  <p className="parent-empty-chats">
+                    {p({
+                      ru: "Ребёнок ещё не открывал предметы в AI-менторе. Передайте ему код входа и PIN.",
+                      kk: "Бала әлі AI-тәлімгерде пән бастаған жоқ. Код пен PIN арқылы кіруге көмектесіңіз.",
+                      tg: "Фарзанд ҳанӯз фаннеро дар AI-устод накушодааст. Код ва PIN-ро ба ӯ диҳед.",
+                    })}
+                  </p>
+                ) : (
+                  <div className="parent-subjects-grid">
+                    {child.chats.map((chat) => {
+                      const done = chat.progress.filter((item) => item.status === "mastered").length;
+                      return (
+                        <article key={chat.id} className="parent-subject-card">
+                          <div className="parent-subject-head">
+                            <span className="subject-monogram">{subjectSymbol(chat.subject)}</span>
+                            <div>
+                              <h3>{chatDisplayTitle(chat.subject, chat.grade, lang)}</h3>
+                              <small>
+                                {done} / {chat.progress.length}{" "}
+                                {p({
+                                  ru: "тем освоено",
+                                  kk: "тақырып меңгерілді",
+                                  tg: "мавзӯъ аз худ шуд",
+                                })}
+                                {chat.bookName ? ` · PDF: ${chat.bookName}` : ""}
+                              </small>
+                            </div>
+                          </div>
+
+                          <div className="parent-topic-rows">
+                            {chat.progress.map((item) => {
+                              const steps = Math.min(3, Math.floor((item.xp || 0) / 10));
+                              return (
+                                <div
+                                  key={item.topicId}
+                                  className={`parent-topic-row status-${item.status}`}
+                                >
+                                  <div className="parent-topic-main">
+                                    <strong>{topicName(lang, item.topicId)}</strong>
+                                    <span className={`topic-badge badge-${item.status}`}>
+                                      {t(`status.${item.status}`)}
+                                    </span>
+                                  </div>
+                                  <div className="parent-topic-meta">
+                                    <span>
+                                      {p({ ru: "Понимание", kk: "Түсіну", tg: "Фаҳмиш" })}: {steps}/3
+                                    </span>
+                                    <span>
+                                      {p({ ru: "Шагов", kk: "Қадамдар", tg: "Қадамҳо" })}:{" "}
+                                      {item.attempts}
+                                    </span>
+                                    <span>
+                                      {p({ ru: "Подсказок", kk: "Кеңестер", tg: "Маслиҳатҳо" })}:{" "}
+                                      {item.hints}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })}
         </div>
       )}
 
-      {children && children.length > 0 && (
-        <button
-          onClick={() => setShowAdd(true)}
-          className="mt-6 rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          {t("dash.add_child")}
+      <div className="gentle-note" style={{ marginTop: 24 }}>
+        <Icon name="chat" size={17} />
+        <p>
+          {lang === "kk" ? (
+            <>
+              AI-тәлімгердің қалай түсіндіретінін өзіңіз көргіңіз келе ме?{" "}
+              <Link href="/chat" className="inline-link">
+                Демо-чатты ашыңыз
+              </Link>
+              .
+            </>
+          ) : lang === "tg" ? (
+            <>
+              Мехоҳед худатон санҷед, ки AI-устод чӣ тавр мефаҳмонад?{" "}
+              <Link href="/chat" className="inline-link">
+                Демо-чатро кушоед
+              </Link>
+              .
+            </>
+          ) : (
+            <>
+              Хотите сами проверить, как AI-ментор объясняет без готовых ответов?{" "}
+              <Link href="/chat" className="inline-link">
+                Откройте демо-чат
+              </Link>
+              .
+            </>
+          )}
+        </p>
+      </div>
+
+      <Modal
+        open={showAdd}
+        onClose={() => {
+          if (!submitting) setShowAdd(false);
+        }}
+        title={t("dash.add_child")}
+      >
+        <div className="dialog-symbol">
+          <Icon name="user" size={26} />
+        </div>
+        <h2>{t("dash.add_child")}</h2>
+        <p>
+          {p({
+            ru: "Ребёнок будет заходить по выданному коду семьи и этому PIN.",
+            kk: "Бала осы код пен PIN арқылы өз кабинетіне кіреді.",
+            tg: "Фарзанд бо коди оилавӣ ва ин PIN ворид мешавад.",
+          })}
+        </p>
+        <form onSubmit={addChild}>
+          <label htmlFor="child-name">{t("dash.child_name")}</label>
+          <input
+            id="child-name"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={p({ ru: "Например, Арман", kk: "Мысалы, Арман", tg: "Масалан, Сомон" })}
+          />
+          <label htmlFor="child-grade" style={{ marginTop: 14 }}>
+            {t("grade.word")}
+          </label>
+          <select
+            id="child-grade"
+            value={grade}
+            onChange={(e) => setGrade(e.target.value)}
+            className="modal-select"
+          >
+            {[5, 6, 7, 8, 9].map((g) => (
+              <option key={g} value={String(g)}>
+                {g} {t("grade.word")}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="child-pin" style={{ marginTop: 14 }}>
+            {t("dash.pin")}
+          </label>
+          <input
+            id="child-pin"
+            required
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            inputMode="numeric"
+            maxLength={4}
+            placeholder="1234"
+          />
+          {error && (
+            <p className="game-feedback error" role="alert">
+              {error}
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={submitting}
+            className="button primary full-width"
+            style={{ marginTop: 18 }}
+          >
+            {submitting ? "…" : t("chat.create")}
+            <Icon name="check" size={17} />
+          </button>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(createdCode)}
+        onClose={() => setCreatedCode(null)}
+        title={t("dash.family_code")}
+      >
+        <div className="dialog-symbol">
+          <Icon name="check" size={26} />
+        </div>
+        <h2>
+          {p({
+            ru: "Профиль ребёнка создан!",
+            kk: "Профиль дайын!",
+            tg: "Профили фарзанд сохта шуд!",
+          })}
+        </h2>
+        <p>
+          {p({
+            ru: "Передайте этот код и PIN ребёнку — он введёт их на экране «Войти → Ученик».",
+            kk: "Осы код пен PIN-ді балаңызға беріңіз — ол «Оқушы» қойындысынан кіреді.",
+            tg: "Ин код ва PIN-ро ба фарзанд диҳед — ӯ дар саҳифаи «Ворид → Хонанда» ворид мекунад.",
+          })}
+        </p>
+        <div className="created-code-box">{createdCode}</div>
+        <button className="button primary full-width" onClick={() => setCreatedCode(null)}>
+          {p({ ru: "Понятно", kk: "Түсінікті", tg: "Фаҳмо" })}
         </button>
-      )}
-
-      {/* Модалка добавления ребёнка */}
-      {showAdd && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6">
-            <h2 className="text-lg font-bold">{t("dash.add_child")}</h2>
-            <form onSubmit={addChild} className="mt-4 space-y-4">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-slate-700">{t("dash.child_name")}</label>
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="h-11 w-full rounded-xl border border-slate-300 px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-slate-700">{t("grade.word")}</label>
-                <select
-                  value={grade}
-                  onChange={(e) => setGrade(e.target.value)}
-                  className="h-11 w-full rounded-xl border border-slate-300 px-3 text-sm outline-none focus:border-indigo-500"
-                >
-                  {[5, 6, 7, 8, 9].map((g) => (
-                    <option key={g} value={String(g)}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-slate-700">{t("dash.pin")}</label>
-                <input
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value)}
-                  inputMode="numeric"
-                  maxLength={4}
-                  className="h-11 w-full rounded-xl border border-slate-300 px-4 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
-                />
-              </div>
-              {error && <p className="text-sm text-red-600">{error}</p>}
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  className="h-11 flex-1 rounded-xl bg-indigo-600 font-semibold text-white hover:bg-indigo-700"
-                >
-                  {t("chat.create")}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAdd(false)}
-                  className="h-11 rounded-xl border border-slate-300 px-4 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  {t("chat.cancel")}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Созданный код */}
-      {createdCode && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center">
-            <p className="text-lg font-bold">✅</p>
-            <p className="mt-2 font-semibold">{t("dash.family_code")}</p>
-            <p className="mt-2 text-2xl font-extrabold tracking-wide text-indigo-700">{createdCode}</p>
-            <button
-              onClick={() => setCreatedCode(null)}
-              className="mt-4 w-full rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white hover:bg-indigo-700"
-            >
-              {t("chat.cancel")}
-            </button>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

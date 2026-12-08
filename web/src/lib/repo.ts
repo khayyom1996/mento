@@ -1,71 +1,288 @@
-import { prisma } from "./db";
+import { FieldValue } from "firebase-admin/firestore";
+import { firebaseAdminConfigured, getAdminDb } from "./firebase-admin";
 import { findTemplate } from "./subjects";
-import { QUEST_GOAL, SHOP } from "./game";
+import { MASTERY_STEPS_REQUIRED, type MentorMeta } from "./mentor";
+import type { TopicProgress, TopicStatus } from "./types";
+
+export interface ChildDoc {
+  id: string;
+  name: string;
+  grade: string;
+  familyCode: string;
+  parentId: string;
+  xp: number;
+  streak: number;
+  lastActiveDate: string | null;
+  combo: number;
+  masteredTopics: string[];
+  createdAt: string;
+}
+
+export interface ChatDoc {
+  id: string;
+  title: string;
+  subject: string;
+  grade: string;
+  childId: string;
+  bookName: string | null;
+  bookText: string | null;
+  progress: TopicProgress[];
+  createdAt: string;
+}
+
+export interface MessageDoc {
+  id: string;
+  chatId: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+}
+
+type StoredProgressMap = Record<
+  string,
+  {
+    topicId: string;
+    topicName: string;
+    status: TopicStatus;
+    attempts: number;
+    hints: number;
+    xp: number;
+    updatedAt: string;
+  }
+>;
+
+function mapProgressToArray(chatId: string, progressMap: StoredProgressMap | undefined): TopicProgress[] {
+  if (!progressMap || typeof progressMap !== "object") return [];
+  return Object.values(progressMap).map((p) => ({
+    id: `${chatId}_${p.topicId}`,
+    chatId,
+    topicId: p.topicId,
+    topicName: p.topicName,
+    status: p.status ?? "not_started",
+    attempts: Number(p.attempts) || 0,
+    hints: Number(p.hints) || 0,
+    xp: Number(p.xp) || 0,
+    updatedAt: p.updatedAt,
+  }));
+}
+
+function docToChat(id: string, data: FirebaseFirestore.DocumentData): ChatDoc {
+  return {
+    id,
+    title: String(data.title ?? ""),
+    subject: String(data.subject ?? ""),
+    grade: String(data.grade ?? ""),
+    childId: String(data.childId ?? ""),
+    bookName: data.bookName ? String(data.bookName) : null,
+    bookText: data.bookText ? String(data.bookText) : null,
+    progress: mapProgressToArray(id, data.progress as StoredProgressMap | undefined),
+    createdAt: String(data.createdAt ?? ""),
+  };
+}
+
+// --- ученики ---
+
+export async function getChild(childId: string): Promise<ChildDoc | null> {
+  if (!firebaseAdminConfigured()) return null;
+  const snap = await getAdminDb().collection("children").doc(childId).get();
+  if (!snap.exists) return null;
+  const d = snap.data()!;
+  return {
+    id: snap.id,
+    name: String(d.name ?? ""),
+    grade: String(d.grade ?? ""),
+    familyCode: String(d.familyCode ?? ""),
+    parentId: String(d.parentId ?? ""),
+    xp: Number(d.xp) || 0,
+    streak: Number(d.streak) || 0,
+    lastActiveDate: d.lastActiveDate ? String(d.lastActiveDate) : null,
+    combo: Number(d.combo) || 0,
+    masteredTopics: Array.isArray(d.masteredTopics) ? d.masteredTopics.map(String) : [],
+    createdAt: String(d.createdAt ?? ""),
+  };
+}
+
+export async function getParentChildrenWithOverview(parentId: string) {
+  if (!firebaseAdminConfigured()) return [];
+  const db = getAdminDb();
+  const childSnap = await db.collection("children").where("parentId", "==", parentId).get();
+
+  const children = childSnap.docs
+    .map((doc) => {
+      const d = doc.data();
+      return {
+        id: doc.id,
+        name: String(d.name ?? ""),
+        grade: String(d.grade ?? ""),
+        familyCode: String(d.familyCode ?? ""),
+        createdAt: String(d.createdAt ?? ""),
+        forest: {
+          xp: Number(d.xp) || 0,
+          streak: Number(d.streak) || 0,
+          masteredTopics: Array.isArray(d.masteredTopics) ? d.masteredTopics.map(String) : [],
+        },
+      };
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+  return Promise.all(
+    children.map(async (child) => {
+      const chats = await getChildChats(child.id);
+      return {
+        ...child,
+        chats: chats.map((c) => ({
+          id: c.id,
+          subject: c.subject,
+          grade: c.grade,
+          bookName: c.bookName,
+          progress: c.progress,
+        })),
+      };
+    }),
+  );
+}
 
 // --- чаты ---
 
-export async function getChildChats(childId: string) {
-  return prisma.chat.findMany({
-    where: { childId },
-    orderBy: { createdAt: "asc" },
-    include: {
-      progress: true,
-      messages: { orderBy: { createdAt: "desc" }, take: 1 },
-    },
-  });
+export async function getChildChats(childId: string): Promise<ChatDoc[]> {
+  if (!firebaseAdminConfigured()) return [];
+  const snap = await getAdminDb().collection("chats").where("childId", "==", childId).get();
+  return snap.docs
+    .map((d) => docToChat(d.id, d.data()))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-export async function createChat(childId: string, subject: string, grade: string) {
+export async function createChat(childId: string, subject: string, grade: string): Promise<ChatDoc> {
   const template = findTemplate(subject, grade);
   if (!template) throw new Error("UNKNOWN_TEMPLATE");
 
-  return prisma.chat.create({
-    data: {
-      title: `${subject}-${grade}`,
-      subject,
-      grade,
-      childId,
-      progress: {
-        create: template.topics.map((t) => ({ topicId: t.id, topicName: t.key })),
-      },
-    },
-    include: { progress: true },
+  const now = new Date().toISOString();
+  const progress: StoredProgressMap = {};
+  for (const t of template.topics) {
+    progress[t.id] = {
+      topicId: t.id,
+      topicName: t.key,
+      status: "not_started",
+      attempts: 0,
+      hints: 0,
+      xp: 0,
+      updatedAt: now,
+    };
+  }
+
+  const ref = await getAdminDb().collection("chats").add({
+    title: `${subject}-${grade}`,
+    subject,
+    grade,
+    childId,
+    bookName: null,
+    bookText: null,
+    progress,
+    createdAt: now,
+    updatedAt: now,
   });
+
+  return {
+    id: ref.id,
+    title: `${subject}-${grade}`,
+    subject,
+    grade,
+    childId,
+    bookName: null,
+    bookText: null,
+    progress: mapProgressToArray(ref.id, progress),
+    createdAt: now,
+  };
 }
 
-export async function getChat(chatId: string) {
-  return prisma.chat.findUnique({ where: { id: chatId } });
+export async function getChat(chatId: string): Promise<ChatDoc | null> {
+  if (!firebaseAdminConfigured()) return null;
+  const snap = await getAdminDb().collection("chats").doc(chatId).get();
+  if (!snap.exists) return null;
+  return docToChat(snap.id, snap.data()!);
 }
 
 export async function getChatDetail(chatId: string) {
-  return prisma.chat.findUnique({
-    where: { id: chatId },
-    include: {
-      messages: { orderBy: { createdAt: "asc" } },
-      progress: { orderBy: { updatedAt: "desc" } },
-    },
+  const chat = await getChat(chatId);
+  if (!chat) return null;
+
+  const msgSnap = await getAdminDb()
+    .collection("chats")
+    .doc(chatId)
+    .collection("messages")
+    .orderBy("createdAt", "asc")
+    .limit(100)
+    .get();
+
+  const messages: MessageDoc[] = msgSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      chatId,
+      role: data.role === "assistant" ? "assistant" : "user",
+      content: String(data.content ?? ""),
+      createdAt: String(data.createdAt ?? ""),
+    };
   });
+
+  return { ...chat, messages };
+}
+
+/** Последние N сообщений из Firestore (серверный источник правды для контекста LLM). */
+export async function getRecentMessages(chatId: string, take = 20): Promise<MessageDoc[]> {
+  const snap = await getAdminDb()
+    .collection("chats")
+    .doc(chatId)
+    .collection("messages")
+    .orderBy("createdAt", "desc")
+    .limit(take)
+    .get();
+
+  return snap.docs
+    .map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        chatId,
+        role: (data.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+        content: String(data.content ?? ""),
+        createdAt: String(data.createdAt ?? ""),
+      };
+    })
+    .reverse();
+}
+
+export async function getTopicProgress(chatId: string, topicId?: string): Promise<TopicProgress | null> {
+  if (!topicId) return null;
+  const chat = await getChat(chatId);
+  return chat?.progress.find((p) => p.topicId === topicId) ?? null;
 }
 
 // --- сообщения ---
 
-export async function addMessage(chatId: string, role: string, content: string) {
-  return prisma.message.create({ data: { chatId, role, content } });
+export async function addMessage(chatId: string, role: "user" | "assistant", content: string) {
+  const now = new Date().toISOString();
+  const ref = await getAdminDb()
+    .collection("chats")
+    .doc(chatId)
+    .collection("messages")
+    .add({ role, content, createdAt: now });
+  return { id: ref.id, chatId, role, content, createdAt: now };
 }
 
 // --- книга ---
 
 export async function setBook(chatId: string, fileName: string, text: string) {
-  return prisma.chat.update({ where: { id: chatId }, data: { bookName: fileName, bookText: text } });
+  // Лимит документа Firestore — 1 MiB, поэтому аккуратно ограничиваем текстовый слой до 450k символов
+  const safeText = text.slice(0, 450_000);
+  await getAdminDb().collection("chats").doc(chatId).update({
+    bookName: fileName,
+    bookText: safeText,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
-// --- лес / прогресс ---
-
-export async function getForest(childId: string) {
-  let forest = await prisma.forest.findUnique({ where: { childId } });
-  if (!forest) forest = await prisma.forest.create({ data: { childId } });
-  return forest;
-}
+// --- прогресс обучения ---
 
 function todayStr(): string {
   return new Date().toISOString().slice(0, 10);
@@ -75,151 +292,93 @@ function yesterdayStr(): string {
   return new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 }
 
-export async function recordUserMessage(childId: string, chatId: string, topicId?: string) {
-  const forest = await getForest(childId);
+export async function applyMentorOutcome(
+  childId: string,
+  chatId: string,
+  topicId: string | undefined,
+  meta: MentorMeta,
+) {
+  const db = getAdminDb();
+  const child = await getChild(childId);
+  if (!child) return { masteredNow: false, masterySteps: 0, xpGain: 0 };
 
-  let streak = forest.streak;
-  if (forest.lastActiveDate !== todayStr()) {
-    streak = forest.lastActiveDate === yesterdayStr() ? streak + 1 : 1;
+  let streak = child.streak;
+  if (child.lastActiveDate !== todayStr()) {
+    streak = child.lastActiveDate === yesterdayStr() ? streak + 1 : 1;
   }
-  await prisma.forest.update({
-    where: { childId },
-    data: { xp: { increment: 1 }, streak, lastActiveDate: todayStr() },
-  });
 
-  if (topicId) {
-    const p = await prisma.progress.findUnique({
-      where: { chatId_topicId: { chatId, topicId } },
-    });
-    if (p) {
-      await prisma.progress.update({
-        where: { id: p.id },
-        data: {
-          attempts: { increment: 1 },
-          ...(p.status === "not_started" ? { status: "in_progress" } : {}),
-        },
-      });
-    } else {
-      await prisma.progress.create({
-        data: { chatId, topicId, topicName: topicId, attempts: 1, status: "in_progress" },
-      });
-    }
-  }
-}
+  let xpGain = 1;
+  let nextCombo = child.combo;
+  let masteredNow = false;
+  let masterySteps = 0;
+  let newMasteredTopic: string | null = null;
 
-export async function recordSolved(childId: string, chatId: string, topicId?: string) {
-  const forest = await getForest(childId);
-  const combo = forest.combo + 1;
-
-  let xpGain = 10;
-  let coinsGain = 5;
-  let masteredTopics: string[] | undefined;
-
-  // бонус за комбо (3 / 5 / 10 подряд без ошибок)
-  if (combo === 3 || combo === 5 || combo === 10) {
+  if (meta.understood) {
     xpGain += 10;
-    coinsGain += 5;
+    nextCombo = child.combo + 1;
+  } else if (meta.stuck) {
+    nextCombo = 0;
   }
 
   if (topicId) {
-    const p = await prisma.progress.findUnique({
-      where: { chatId_topicId: { chatId, topicId } },
-    });
-    if (p && p.status !== "mastered") {
-      await prisma.progress.update({ where: { id: p.id }, data: { status: "mastered" } });
-      xpGain += 20; // бонус за новую освоенную тему
-      coinsGain += 10;
-      if (!forest.masteredTopics.includes(topicId)) {
-        masteredTopics = [...forest.masteredTopics, topicId];
+    const chatRef = db.collection("chats").doc(chatId);
+    const chatSnap = await chatRef.get();
+    const progressMap = (chatSnap.data()?.progress ?? {}) as StoredProgressMap;
+    const prev = progressMap[topicId] ?? {
+      topicId,
+      topicName: `topic.${topicId}`,
+      status: "in_progress" as TopicStatus,
+      attempts: 0,
+      hints: 0,
+      xp: 0,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextXp = meta.understood ? Math.min(MASTERY_STEPS_REQUIRED * 10, prev.xp + 10) : prev.xp;
+    const nextHints = meta.hint ? prev.hints + 1 : prev.hints;
+    const nextAttempts = prev.attempts + 1;
+    masterySteps = Math.floor(nextXp / 10);
+
+    let nextStatus: TopicStatus = prev.status;
+    if (prev.status !== "mastered") {
+      if (masterySteps >= MASTERY_STEPS_REQUIRED || meta.phase === "mastered") {
+        nextStatus = "mastered";
+        masteredNow = true;
+        xpGain += 20;
+        if (!child.masteredTopics.includes(topicId)) {
+          newMasteredTopic = topicId;
+        }
+      } else if (meta.stuck || (nextHints >= 3 && masterySteps === 0)) {
+        nextStatus = "stuck";
+      } else {
+        nextStatus = "in_progress";
       }
     }
+
+    await chatRef.update({
+      [`progress.${topicId}`]: {
+        topicId,
+        topicName: prev.topicName,
+        status: nextStatus,
+        attempts: nextAttempts,
+        hints: nextHints,
+        xp: nextStatus === "mastered" ? MASTERY_STEPS_REQUIRED * 10 : nextXp,
+        updatedAt: new Date().toISOString(),
+      },
+      updatedAt: new Date().toISOString(),
+    });
   }
 
-  await prisma.forest.update({
-    where: { childId },
-    data: {
-      xp: { increment: xpGain },
-      coins: { increment: coinsGain },
-      combo,
-      ...(masteredTopics ? { masteredTopics } : {}),
-    },
-  });
-
-  return { combo, xpGain, coinsGain };
-}
-
-export async function resetCombo(childId: string) {
-  await prisma.forest.update({ where: { childId }, data: { combo: 0 } });
-}
-
-export async function tasksToday(childId: string): Promise<number> {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const chats = await prisma.chat.findMany({ where: { childId }, select: { id: true } });
-  const ids = chats.map((c) => c.id);
-  if (!ids.length) return 0;
-  return prisma.message.count({
-    where: { chatId: { in: ids }, role: "user", createdAt: { gte: start } },
-  });
-}
-
-export async function completeQuestIfNeeded(childId: string): Promise<boolean> {
-  const forest = await getForest(childId);
-  const today = todayStr();
-  if (forest.questDone === today) return false;
-  const n = await tasksToday(childId);
-  if (n < QUEST_GOAL) return false;
-  await prisma.forest.update({
-    where: { childId },
-    data: { questDone: today, xp: { increment: 10 }, coins: { increment: 10 } },
-  });
-  return true;
-}
-
-export async function buyHat(childId: string, hatId: string): Promise<{ ok: boolean; error?: string }> {
-  const item = SHOP.find((s) => s.id === hatId);
-  if (!item) return { ok: false, error: "not_found" };
-  const forest = await getForest(childId);
-  if (forest.ownedHats.includes(hatId)) return { ok: false, error: "owned" };
-  if (forest.coins < item.price) return { ok: false, error: "no_coins" };
-  await prisma.forest.update({
-    where: { childId },
-    data: {
-      coins: { decrement: item.price },
-      ownedHats: [...forest.ownedHats, hatId],
-      petHat: hatId,
-    },
-  });
-  return { ok: true };
-}
-
-export async function equipHat(childId: string, hatId: string | null): Promise<{ ok: boolean; error?: string }> {
-  if (!hatId) {
-    await prisma.forest.update({ where: { childId }, data: { petHat: null } });
-    return { ok: true };
+  const childUpdate: Record<string, unknown> = {
+    xp: FieldValue.increment(xpGain),
+    streak,
+    lastActiveDate: todayStr(),
+    combo: nextCombo,
+  };
+  if (newMasteredTopic) {
+    childUpdate.masteredTopics = FieldValue.arrayUnion(newMasteredTopic);
   }
-  const forest = await getForest(childId);
-  if (!forest.ownedHats.includes(hatId)) return { ok: false, error: "not_owned" };
-  await prisma.forest.update({ where: { childId }, data: { petHat: hatId } });
-  return { ok: true };
-}
+  await db.collection("children").doc(childId).update(childUpdate);
 
-export async function updateProfile(
-  childId: string,
-  data: { avatar?: string; color?: string; nickname?: string },
-): Promise<void> {
-  const patch: Record<string, string> = {};
-  if (data.avatar !== undefined) patch.avatar = data.avatar;
-  if (data.color !== undefined) patch.color = data.color;
-  if (data.nickname !== undefined) patch.nickname = data.nickname;
-  if (Object.keys(patch).length) {
-    await prisma.forest.update({ where: { childId }, data: patch });
-  }
-}
-
-export async function onboardChild(childId: string, petEmoji: string, avatar: string): Promise<void> {
-  await prisma.forest.update({
-    where: { childId },
-    data: { petEmoji, avatar, onboarded: true },
-  });
+  return { masteredNow, masterySteps, xpGain };
 }

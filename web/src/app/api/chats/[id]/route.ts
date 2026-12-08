@@ -14,6 +14,5 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
 
-  const forest = await repo.getForest(session.childId);
-  return NextResponse.json({ chat, forest });
+  return NextResponse.json({ chat });
 }

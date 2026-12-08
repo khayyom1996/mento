@@ -1,0 +1,67 @@
+# Firebase App Hosting runtime config for mento-90f96 (mento.kz)
+runConfig:
+  minInstances: 0
+  maxInstances: 10
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 1024
+
+env:
+  - variable: NEXT_PUBLIC_APP_URL
+    value: https://mento.kz
+    availability:
+      - BUILD
+      - RUNTIME
+
+  # Публичный конфиг Firebase Web App (mento-90f96)
+  - variable: NEXT_PUBLIC_FIREBASE_API_KEY
+    value: AIzaSyAC7OZ_Uyi1XRvQILPbLihL7pfAhknl894
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+    value: mento-90f96.firebaseapp.com
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+    value: mento-90f96
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+    value: mento-90f96.firebasestorage.app
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+    value: "236838707617"
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_APP_ID
+    value: 1:236838707617:web:8aee599d4a811fd1bc2be0
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID
+    value: G-YYFNWPZ2LT
+    availability:
+      - BUILD
+      - RUNTIME
+
+  # Firebase AI Logic — Agent Platform Gemini API (ключи внутри Firebase)
+  - variable: FIREBASE_AI_MODEL
+    value: gemini-3-flash-preview
+    availability:
+      - RUNTIME
+  - variable: FIREBASE_AI_LOCATION
+    value: global
+    availability:
+      - RUNTIME
+
+  # Единственный секрет для Secret Manager (подпись HttpOnly сессии ученика)
+  - variable: SESSION_SECRET
+    secret: SESSION_SECRET
+    availability:
+      - RUNTIME

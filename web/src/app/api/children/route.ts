@@ -1,16 +1,13 @@
 import { NextResponse } from "next/server";
 import { createChild, getSession } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import * as repo from "@/lib/repo";
 
 export async function GET() {
   const session = await getSession();
   if (!session || session.role !== "parent" || !session.userId) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  const children = await prisma.child.findMany({
-    where: { parentId: session.userId },
-    orderBy: { createdAt: "asc" },
-  });
+  const children = await repo.getParentChildrenWithOverview(session.userId);
   return NextResponse.json({ children });
 }
 

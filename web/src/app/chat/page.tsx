@@ -1,663 +1,1512 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import Markdown from "@/components/Markdown";
-import KidTabs from "@/components/KidTabs";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useLang } from "@/components/LanguageProvider";
-import { topicName } from "@/lib/i18n";
-import { CHAT_TEMPLATES, chatDisplayTitle } from "@/lib/subjects";
-import { levelForXp } from "@/lib/progress";
-import { hatEmoji, petMood } from "@/lib/game";
+import { useLearning } from "@/components/LearningProvider";
+import Modal from "@/components/game/Modal";
+import Mascot from "@/components/Mascot";
+import Icon from "@/components/Icon";
+import Markdown from "@/components/Markdown";
+import EmojiText from "@/components/EmojiText";
+import { CHAT_TEMPLATES, chatDisplayTitle, subjectSymbol } from "@/lib/subjects";
+import { pick, topicName, type Lang } from "@/lib/i18n";
 import type { TopicProgress } from "@/lib/types";
+import type { MentorMeta, MentorMode, MentorPhase } from "@/lib/mentor";
 
-interface ChatItem {
+type Chat = {
   id: string;
   subject: string;
   grade: string;
   bookName: string | null;
   progress: TopicProgress[];
-}
+};
 
-interface Msg {
+type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
-}
-
-interface GameInfo {
-  forest: {
-    petEmoji: string;
-    petHat: string | null;
-    coins: number;
-    combo: number;
-    onboarded: boolean;
-    xp: number;
-    streak: number;
-    avatar: string | null;
-    nickname: string | null;
-  };
-  rank: { key: string; emoji: string };
-}
-
-const PETS = ["🦊", "🐰", "🦉", "🐱", "🐼", "🐧", "🦄", "🐢"];
-const AVATARS = ["🦸", "🧑‍🚀", "🧙", "🐯", "🦁", "🐺", "🦖", "🐲"];
-
-const DEFAULT_QUICK_REPLIES = ["qr.hint", "qr.simpler", "qr.check", "qr.dont_understand"];
-
-function suggestReplies(lastAssistant: string | undefined): string[] {
-  const t = (lastAssistant ?? "").toLowerCase();
-  const out: string[] = [];
-  const push = (s: string) => {
-    if (!out.includes(s)) out.push(s);
-  };
-  const isQuestion = t.includes("?");
-  const asksExplain = /(почему|как ты думаешь|что значит|что такое|своими словами|как ты понял|объясни|неге|қалай|не деген|өз сөзіңмен|түсіндір)/.test(t);
-  const praised = /(молодец|отлично|верно|правильно|здорово|разобрал|справил|именно|точно|отличн|жарайсың|керемет|дұрыс|өте жақсы|тамаша)/.test(t);
-  const gaveHint = /(подсказк|правило|попробуй|например|шаг|давай|вспомни|кеңес|ереже|байқап көр|мысалы|қадам)/.test(t);
-  const refused = /(не решаю|не скажу|не дам|сам|самостоятельно|не выдам|не буду|шешпеймін|айтпаймын|өзің)/.test(t);
-
-  if (isQuestion || asksExplain) {
-    push("qr.dont_know");
-    push("qr.simpler");
-  }
-  if (gaveHint) {
-    push("qr.more_hint");
-    push("qr.check");
-  }
-  if (praised) {
-    push("qr.next");
-    push("qr.check");
-  }
-  if (refused && !isQuestion) {
-    push("qr.explain_myself");
-    push("qr.hint");
-  }
-  for (const d of DEFAULT_QUICK_REPLIES) {
-    if (out.length >= 4) break;
-    push(d);
-  }
-  return out.slice(0, 4);
-}
-
-const statusDot: Record<string, string> = {
-  mastered: "bg-emerald-500",
-  in_progress: "bg-sky-500",
-  stuck: "bg-amber-500",
-  not_started: "bg-slate-300",
+  image?: string;
+  meta?: MentorMeta;
 };
 
-const CONFETTI = ["🎉", "⭐", "🎊", "🌟", "💫", "✨", "🏆", "🥳"];
+type SpeechSession = {
+  lang: string;
+  interimResults: boolean;
+  onresult: ((e: { results?: { [i: number]: { [i: number]: { transcript: string } } } }) => void) | null;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
 
-export default function ChatPage() {
+const STARTERS: {
+  id: MentorMode;
+  icon: string;
+  title: Record<Lang, string>;
+  desc: Record<Lang, string>;
+  prompt: Record<Lang, string>;
+}[] = [
+  {
+    id: "explain",
+    icon: "bulb",
+    title: {
+      ru: "Объясни тему с нуля",
+      kk: "Тақырыпты басынан түсіндір",
+      tg: "Мавзӯъро аз сифр фаҳмон",
+    },
+    desc: {
+      ru: "Простыми словами и на примере",
+      kk: "Қарапайым сөзбен және мысалмен",
+      tg: "Бо забони содда ва мисол",
+    },
+    prompt: {
+      ru: "Объясни мне эту тему простыми словами с примером и дай первую лёгкую задачку.",
+      kk: "Осы тақырыпты қарапайым сөзбен, мысалмен түсіндіріп, алғашқы жеңіл есеп берші.",
+      tg: "Ин мавзӯъро бо забони содда ва мисол фаҳмон ва як масъалаи аввалини осон деҳ.",
+    },
+  },
+  {
+    id: "homework",
+    icon: "edit",
+    title: {
+      ru: "Разобрать задачу",
+      kk: "Есепті бірге талдау",
+      tg: "Таҳлили масъала",
+    },
+    desc: {
+      ru: "Дойдём до ответа по шагам",
+      kk: "Жауапқа қадамдап жетеміз",
+      tg: "Қадам ба қадам ба ҷавоб мерасем",
+    },
+    prompt: {
+      ru: "Помоги разобраться в задаче. Условие: ",
+      kk: "Есепті түсінуге көмектес. Шарты: ",
+      tg: "Дар фаҳмидани масъала кӯмак кун. Шарт: ",
+    },
+  },
+  {
+    id: "check",
+    icon: "check",
+    title: {
+      ru: "Проверить мой ход",
+      kk: "Шешімімді тексеру",
+      tg: "Санҷидани ҳалли ман",
+    },
+    desc: {
+      ru: "Найдём ошибку без подсказки ответа",
+      kk: "Жауапты айтпай-ақ қатені табамыз",
+      tg: "Бе гуфтани ҷавоб хаторо меёбем",
+    },
+    prompt: {
+      ru: "Проверь мой ход решения и помоги понять, всё ли верно: ",
+      kk: "Менің шешу жолымды тексеріп, дұрыстығын бірге қарайық: ",
+      tg: "Тарзи ҳалли маро санҷ ва кӯмак кун фаҳмам, ки дуруст аст ё не: ",
+    },
+  },
+];
+
+const PHASE_LABELS: Record<MentorPhase, Record<Lang, string>> = {
+  diagnose: { ru: "Разбираемся в условии", kk: "Шартты талдау", tg: "Таҳлили шарт" },
+  explain: { ru: "Объяснение идеи", kk: "Идеяны түсіндіру", tg: "Фаҳмондани моҳият" },
+  practice: { ru: "Практика по шагам", kk: "Қадамдап жаттығу", tg: "Машқи қадам ба қадам" },
+  verify: { ru: "Проверка понимания", kk: "Түсінуді тексеру", tg: "Санҷиши фаҳмиш" },
+  mastered: { ru: "Тема понята!", kk: "Тақырып меңгерілді!", tg: "Мавзӯъ фаҳмо шуд!" },
+};
+
+function speechLocale(lang: Lang): string {
+  if (lang === "kk") return "kk-KZ";
+  if (lang === "tg") return "tg-TJ";
+  return "ru-RU";
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const maxDim = 1024;
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas unavailable");
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.78);
+}
+
+async function readSseStream(
+  res: Response,
+  handlers: {
+    onDelta: (text: string) => void;
+    onDone: (payload: Record<string, unknown>) => void;
+    onError: (msg: string) => void;
+  },
+) {
+  if (!res.body) throw new Error("No stream body");
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+
+    const frames = buf.split("\n\n");
+    buf = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (!dataLines.length) continue;
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(dataLines.join("\n"));
+      } catch {
+        continue;
+      }
+      if (event === "delta" && typeof parsed.text === "string") handlers.onDelta(parsed.text);
+      else if (event === "done") handlers.onDone(parsed);
+      else if (event === "error") handlers.onError(String(parsed.error ?? "stream_error"));
+    }
+  }
+}
+
+function ChatWorkspace() {
   const { t, lang } = useLang();
-  const router = useRouter();
-  const [chats, setChats] = useState<ChatItem[]>([]);
+  const p = <T,>(m: { ru: T; kk: T; tg: T }) => pick(lang, m);
+  const { user, ready } = useLearning();
+  const searchParams = useSearchParams();
+
+  const isChild = ready && user?.role === "child";
+  const isDemo = ready && !isChild;
+
+  const [chats, setChats] = useState<Chat[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Msg[]>([]);
   const [progress, setProgress] = useState<TopicProgress[]>([]);
-  const [forest, setForest] = useState({ xp: 0, level: 1, streak: 0 });
-  const [game, setGame] = useState<GameInfo | null>(null);
-  const [book, setBook] = useState<{ fileName: string | null }>({ fileName: null });
-  const [topicId, setTopicId] = useState("");
-  const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [bookName, setBookName] = useState<string | null>(null);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const [loadingList, setLoadingList] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [showNew, setShowNew] = useState(false);
-  const [bookLoading, setBookLoading] = useState(false);
-  const [bookError, setBookError] = useState("");
-  const [celebrate, setCelebrate] = useState(false);
-  const [combo, setCombo] = useState(0);
-  const [questToast, setQuestToast] = useState(false);
+  const [detailError, setDetailError] = useState(false);
+  const [reloadChat, setReloadChat] = useState(0);
+  const [bookBusy, setBookBusy] = useState(false);
+
+  const [demoTemplateIdx, setDemoTemplateIdx] = useState(1);
+  const demoTemplate = CHAT_TEMPLATES[demoTemplateIdx] ?? CHAT_TEMPLATES[0];
+  const [demoTopicId, setDemoTopicId] = useState(demoTemplate.topics[0].id);
+  const [demoMasterySteps, setDemoMasterySteps] = useState(0);
+  const [demoRemaining, setDemoRemaining] = useState(8);
+
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [topicId, setTopicId] = useState("");
+  const [mode, setMode] = useState<MentorMode>("explain");
+  const [lastMeta, setLastMeta] = useState<MentorMeta | null>(null);
+  const [input, setInput] = useState("");
+  const [pendingImage, setPendingImage] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [showTools, setShowTools] = useState(false);
+  const [speechAvailable, setSpeechAvailable] = useState(false);
   const [micOn, setMicOn] = useState(false);
-  const [canSpeak, setCanSpeak] = useState(false);
-  const [timerOn, setTimerOn] = useState(false);
-  const [timerLeft, setTimerLeft] = useState(600);
-  const [showOnboard, setShowOnboard] = useState(false);
-  const [petChoice, setPetChoice] = useState("🦊");
-  const [avatarChoice, setAvatarChoice] = useState("🦸");
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const bookInputRef = useRef<HTMLInputElement>(null);
+  const [ttsAvailable, setTtsAvailable] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [masteredToast, setMasteredToast] = useState(false);
+
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const messageList = useRef<HTMLDivElement>(null);
+  const bookInput = useRef<HTMLInputElement>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
+  const drafts = useRef<Record<string, string>>({});
+  const recognition = useRef<SpeechSession | null>(null);
+  const sendController = useRef<AbortController | null>(null);
+  const queryApplied = useRef(false);
+
+  const active = chats.find((c) => c.id === activeId);
+  const currentTopicId = isDemo ? demoTopicId : topicId;
+  const currentTopicProgress = progress.find((item) => item.topicId === topicId);
+  const currentMasterySteps = isDemo
+    ? demoMasterySteps
+    : Math.min(3, Math.floor((currentTopicProgress?.xp ?? 0) / 10));
+
+  const canWrite = isDemo
+    ? demoRemaining > 0 && !sending
+    : isChild && !!active && !loadingChat && !detailError && !sending && !bookBusy;
+
+  const errorText = p({
+    ru: "Не получилось отправить. Попробуй ещё раз — твой текст сохранён.",
+    kk: "Бірдеңе дұрыс болмады. Қайта байқап көр — мәтінің жоғалмайды.",
+    tg: "Фиристодан имконнопазир шуд. Дубора кӯшиш кун — матни ту сабт шудааст.",
+  });
 
   useEffect(() => {
-    setCanSpeak(
-      Boolean(
-        typeof window !== "undefined" &&
-          ((window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
-            (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition),
-      ),
-    );
+    const w = window as unknown as {
+      SpeechRecognition?: unknown;
+      webkitSpeechRecognition?: unknown;
+    };
+    setSpeechAvailable(!!(w.SpeechRecognition || w.webkitSpeechRecognition));
+    setTtsAvailable(!!window.speechSynthesis);
+    return () => {
+      recognition.current?.stop();
+      sendController.current?.abort();
+      window.speechSynthesis?.cancel();
+    };
   }, []);
 
   useEffect(() => {
-    if (!timerOn) return;
-    const id = setInterval(() => {
-      setTimerLeft((s) => {
-        if (s <= 1) {
-          setTimerOn(false);
-          return 600;
+    if (queryApplied.current) return;
+    const qMode = searchParams.get("mode");
+    const qTopic = searchParams.get("topic");
+    const qPrompt = searchParams.get("prompt");
+
+    if (qMode === "explain" || qMode === "homework" || qMode === "check") setMode(qMode);
+    if (qTopic) {
+      const idx = CHAT_TEMPLATES.findIndex((tpl) => tpl.topics.some((tp) => tp.id === qTopic));
+      if (idx !== -1) {
+        setDemoTemplateIdx(idx);
+        setDemoTopicId(qTopic);
+      }
+    }
+    if (qPrompt) setInput(qPrompt);
+    queryApplied.current = true;
+  }, [searchParams]);
+
+  const loadChats = useCallback(
+    async (selectId?: string) => {
+      setLoadingList(true);
+      try {
+        const r = await fetch("/api/chats", { signal: AbortSignal.timeout(10000) });
+        if (!r.ok) throw new Error();
+        const d = await r.json();
+        const items: Chat[] = d.chats ?? [];
+        setChats(items);
+        setActiveId((prev) => {
+          const wanted = selectId ?? prev ?? searchParams.get("chat");
+          return items.some((c) => c.id === wanted) ? wanted : (items[0]?.id ?? null);
+        });
+      } catch {
+        setError(
+          pick(lang, {
+            ru: "Не удалось загрузить предметы.",
+            kk: "Пәндерді жүктеу мүмкін болмады.",
+            tg: "Боркунии фанҳо имконнопазир шуд.",
+          }),
+        );
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [lang, searchParams],
+  );
+
+  useEffect(() => {
+    if (isChild) void loadChats();
+  }, [isChild, loadChats]);
+
+  useEffect(() => {
+    if (!isChild || !activeId) return;
+    const controller = new AbortController();
+    setLoadingChat(true);
+    setDetailError(false);
+    setMessages([]);
+    setProgress([]);
+    setBookName(null);
+    setLastMeta(null);
+    setError("");
+    if (drafts.current[activeId] !== undefined) setInput(drafts.current[activeId]);
+
+    fetch(`/api/chats/${activeId}`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error();
+        return r.json();
+      })
+      .then((d) => {
+        setMessages(
+          (d.chat.messages ?? []).map((m: Message) => ({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+          })),
+        );
+        const items: TopicProgress[] = d.chat.progress ?? [];
+        setProgress(items);
+        setBookName(d.chat.bookName ?? null);
+        const wanted = searchParams.get("topic");
+        setTopicId(
+          items.find((item) => item.topicId === wanted)?.topicId ??
+            items.find((item) => item.status === "stuck")?.topicId ??
+            items.find((item) => item.status === "in_progress")?.topicId ??
+            items.find((item) => item.status !== "mastered")?.topicId ??
+            items[0]?.topicId ??
+            "",
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setDetailError(true);
+          setError(
+            pick(lang, {
+              ru: "Не удалось загрузить переписку. Выбери предмет ещё раз.",
+              kk: "Переписканы жүктеу мүмкін болмады. Пәнді қайта таңдап көр.",
+              tg: "Боркунии суҳбат имконнопазир шуд. Фанро дубора интихоб кун.",
+            }),
+          );
         }
-        return s - 1;
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingChat(false);
       });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [timerOn]);
 
-  async function loadGame() {
-    const res = await fetch("/api/game");
-    if (res.status === 401) {
-      router.push("/login");
-      return;
+    return () => controller.abort();
+  }, [isChild, activeId, lang, reloadChat, searchParams]);
+
+  useEffect(() => {
+    const el = messageList.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, sending]);
+
+  useEffect(() => {
+    if (composer.current) {
+      composer.current.style.height = "auto";
+      composer.current.style.height = `${Math.min(160, Math.max(54, composer.current.scrollHeight))}px`;
     }
-    const d: GameInfo = await res.json();
-    setGame(d);
-    setCombo(d.forest.combo);
-    setPetChoice(d.forest.petEmoji);
-    setAvatarChoice(d.forest.avatar ?? "🦸");
-    if (!d.forest.onboarded) setShowOnboard(true);
+  }, [input]);
+
+  function draft(text: string) {
+    setInput(text);
+    if (activeId) drafts.current[activeId] = text;
   }
 
-  async function loadChats(selectId?: string) {
-    const res = await fetch("/api/chats");
-    if (res.status === 401) {
-      router.push("/login");
-      return;
+  function chooseStarter(id: MentorMode) {
+    setMode(id);
+    const starter = STARTERS.find((s) => s.id === id)!;
+    const text = starter.prompt[lang];
+    if (id === "explain" && canWrite) {
+      void send(text, id);
+    } else {
+      draft(text);
+      composer.current?.focus();
     }
-    const data = await res.json();
-    setChats(data.chats ?? []);
-    const target = selectId ?? data.chats?.[0]?.id ?? null;
-    if (target) setActiveId(target);
   }
 
-  async function loadChat(id: string) {
-    const res = await fetch(`/api/chats/${id}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    setMessages(
-      (data.chat.messages ?? []).map((m: { id: string; role: string; content: string }) => ({
-        id: m.id,
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      })),
-    );
-    setProgress(data.chat.progress ?? []);
-    setBook({ fileName: data.chat.bookName ?? null });
-    setForest({ xp: data.forest.xp, level: levelForXp(data.forest.xp), streak: data.forest.streak });
-    const p = data.chat.progress ?? [];
-    const active =
-      p.find((x: TopicProgress) => x.status === "in_progress") ??
-      p.find((x: TopicProgress) => x.status === "not_started") ??
-      p[0];
-    if (active) setTopicId(active.topicId);
+  async function pickPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      setPendingImage(dataUrl);
+      setError("");
+    } catch {
+      setError(
+        p({
+          ru: "Не удалось обработать фото.",
+          kk: "Фотоны өңдеу мүмкін болмады.",
+          tg: "Коркарди акс имконнопазир шуд.",
+        }),
+      );
+    }
   }
 
-  useEffect(() => {
-    loadGame();
-    loadChats();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  async function send(overrideText?: string, overrideMode?: MentorMode) {
+    const text = (overrideText ?? input).trim();
+    const img = pendingImage ?? undefined;
+    if ((!text && !img) || !canWrite) return;
 
-  useEffect(() => {
-    if (activeId) loadChat(activeId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId]);
+    const effectiveMode = overrideMode ?? mode;
+    const userMsg: Message = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content:
+        text ||
+        p({
+          ru: "Помоги разобраться с задачей на фото.",
+          kk: "Суреттегі есепті бірге талдайық.",
+          tg: "Биё масъалаи дар акс бударо якҷоя таҳлил кунем.",
+        }),
+      image: img,
+    };
+    const assistantId = crypto.randomUUID();
+    const previous = messages;
+    const nextWithUser = [...previous, userMsg];
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    setMessages([...nextWithUser, { id: assistantId, role: "assistant", content: "" }]);
+    draft("");
+    setPendingImage(null);
+    setSending(true);
+    setError("");
 
-  async function send(textOverride?: string) {
-    const text = (textOverride ?? input).trim();
-    if (!text || loading || !activeId) return;
-
-    const userMsg: Msg = { id: crypto.randomUUID(), role: "user", content: text };
-    const next = [...messages, userMsg];
-    setMessages(next);
-    setInput("");
-    setLoading(true);
+    const controller = new AbortController();
+    sendController.current = controller;
 
     try {
-      const res = await fetch(`/api/chats/${activeId}/messages`, {
+      const endpoint = isDemo ? "/api/mentor/demo" : `/api/chats/${activeId}/messages`;
+      const payload = isDemo
+        ? {
+            messages: nextWithUser.map((m) => ({
+              role: m.role,
+              content: m.content,
+              ...(m.image ? { image: m.image } : {}),
+            })),
+            subject: demoTemplate.subject,
+            grade: demoTemplate.grade,
+            topicId: demoTopicId,
+            mode: effectiveMode,
+            lang,
+            masterySteps: demoMasterySteps,
+          }
+        : {
+            message: userMsg.content,
+            image: img,
+            topicId,
+            mode: effectiveMode,
+            lang,
+          };
+
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: next.map((m) => ({ role: m.role, content: m.content })),
-          topicId,
-          lang,
-        }),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setMessages((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), role: "assistant", content: data.reply },
-      ]);
-      if (data.progress) setProgress(data.progress);
-      if (data.forest) setForest({ ...data.forest, level: levelForXp(data.forest.xp) });
-      if (typeof data.combo === "number") setCombo(data.combo);
-      if (data.solved) {
-        setCelebrate(true);
-        setTimeout(() => setCelebrate(false), 2500);
+
+      if (res.status === 429) {
+        setDemoRemaining(0);
+        setMessages(previous);
+        draft(text);
+        setError(
+          p({
+            ru: "Демо-лимит (8 сообщений) исчерпан. Войди как ученик, чтобы продолжить!",
+            kk: "Демо-режимдегі 8 хабарлама аяқталды. Жалғастыру үшін кір!",
+            tg: "Лимити демо (8 паём) ба охир расид. Барои идома додан ворид шав!",
+          }),
+        );
+        return;
       }
-      if (data.questCompleted) {
-        setQuestToast(true);
-        setTimeout(() => setQuestToast(false), 3000);
-      }
-      loadGame();
-      loadChats(activeId);
+
+      if (!res.ok) throw new Error("request_failed");
+
+      let streamedText = "";
+      let streamFailed = false;
+
+      await readSseStream(res, {
+        onDelta: (delta) => {
+          streamedText += delta;
+          setMessages((cur) =>
+            cur.map((m) => (m.id === assistantId ? { ...m, content: streamedText } : m)),
+          );
+        },
+        onDone: (data) => {
+          const finalReply = typeof data.reply === "string" ? data.reply : streamedText;
+          const meta = (data.meta as MentorMeta | undefined) ?? undefined;
+          setMessages((cur) =>
+            cur.map((m) => (m.id === assistantId ? { ...m, content: finalReply, meta } : m)),
+          );
+          if (meta) setLastMeta(meta);
+          if (Array.isArray(data.progress)) setProgress(data.progress as TopicProgress[]);
+          if (isDemo) {
+            if (typeof data.masterySteps === "number") setDemoMasterySteps(data.masterySteps);
+            if (typeof data.remainingTurns === "number") setDemoRemaining(data.remainingTurns);
+          } else if (activeId) {
+            void loadChats(activeId);
+          }
+          if (data.masteredNow) {
+            setMasteredToast(true);
+            setTimeout(() => setMasteredToast(false), 5000);
+          }
+        },
+        onError: () => {
+          streamFailed = true;
+        },
+      });
+
+      if (streamFailed) throw new Error("stream_failed");
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), role: "assistant", content: t("chat.error_server") },
-      ]);
+      if (!controller.signal.aborted) {
+        setMessages(previous);
+        draft(text);
+        if (img) setPendingImage(img);
+        setError(errorText);
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setSending(false);
     }
-  }
-
-  function speak(text: string) {
-    if (typeof window === "undefined" || !window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
-    window.speechSynthesis.speak(u);
-  }
-
-  function startSpeech() {
-    const SR = window as unknown as {
-      SpeechRecognition?: new () => any;
-      webkitSpeechRecognition?: new () => any;
-    };
-    const Ctor = SR.SpeechRecognition || SR.webkitSpeechRecognition;
-    if (!Ctor) return;
-    const rec = new Ctor();
-    rec.lang = lang === "kk" ? "kk-KZ" : "ru-RU";
-    rec.interimResults = false;
-    rec.onresult = (e: { results?: { [i: number]: { [i: number]: { transcript: string } } } }) => {
-      const text = e.results?.[0]?.[0]?.transcript ?? "";
-      if (text) setInput((prev) => (prev ? prev + " " + text : text));
-    };
-    rec.onend = () => setMicOn(false);
-    rec.onerror = () => setMicOn(false);
-    setMicOn(true);
-    rec.start();
-  }
-
-  async function finishOnboard() {
-    await fetch("/api/game/onboard", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ petEmoji: petChoice, avatar: avatarChoice }),
-    });
-    setShowOnboard(false);
-    loadGame();
   }
 
   async function createChat(subject: string, grade: string) {
-    const res = await fetch("/api/chats", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ subject, grade }),
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    setShowNew(false);
-    await loadChats(data.chat.id);
-  }
-
-  async function onBookFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file || !activeId) return;
-    setBookLoading(true);
-    setBookError("");
-    const fd = new FormData();
-    fd.append("file", file);
+    if (creating) return;
+    setCreating(true);
+    setError("");
     try {
-      const res = await fetch(`/api/chats/${activeId}/book`, { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "err");
-      setBook({ fileName: data.fileName });
-    } catch (err) {
-      setBookError(err instanceof Error ? err.message : "err");
+      const r = await fetch("/api/chats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subject, grade }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) throw new Error();
+      const d = await r.json();
+      await loadChats(d.chat.id);
+      setShowNew(false);
+    } catch {
+      setError(errorText);
     } finally {
-      setBookLoading(false);
-      e.target.value = "";
+      setCreating(false);
     }
   }
 
-  const activeChat = chats.find((c) => c.id === activeId);
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
-  const quickReplies = suggestReplies(lastAssistant);
-  const mood = petMood(forest.streak, combo, celebrate);
-  const mm = String(Math.floor(timerLeft / 60)).padStart(2, "0");
-  const ss = String(timerLeft % 60).padStart(2, "0");
+  async function uploadBook(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeId || !canWrite) return;
+    setBookBusy(true);
+    setError("");
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await fetch(`/api/chats/${activeId}/book`, {
+        method: "POST",
+        body: fd,
+        signal: AbortSignal.timeout(60000),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setError(
+          d.error ||
+            p({
+              ru: "Не удалось загрузить PDF.",
+              kk: "PDF жүктелмеді.",
+              tg: "Боркунии PDF имконнопазир шуд.",
+            }),
+        );
+        return;
+      }
+      setBookName(d.fileName);
+      await loadChats(activeId);
+    } catch {
+      setError(
+        p({
+          ru: "Не удалось загрузить PDF.",
+          kk: "PDF жүктелмеді.",
+          tg: "Боркунии PDF имконнопазир шуд.",
+        }),
+      );
+    } finally {
+      setBookBusy(false);
+    }
+  }
+
+  function dictate() {
+    if (micOn) {
+      recognition.current?.stop();
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => SpeechSession;
+      webkitSpeechRecognition?: new () => SpeechSession;
+    };
+    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Ctor) return;
+    const session = new Ctor();
+    recognition.current = session;
+    session.lang = speechLocale(lang);
+    session.interimResults = false;
+    session.onresult = (e) => {
+      const text = e.results?.[0]?.[0]?.transcript ?? "";
+      const current = composer.current?.value ?? input;
+      draft(`${current}${current ? " " : ""}${text}`);
+    };
+    session.onend = () => setMicOn(false);
+    session.onerror = () => {
+      setMicOn(false);
+      setError(
+        p({
+          ru: "Не получилось распознать голос. Напиши текстом.",
+          kk: "Дауысты тану мүмкін болмады. Мәтінмен жазып көр.",
+          tg: "Овозро шинохтан нашуд. Бо матн навис.",
+        }),
+      );
+    };
+    try {
+      session.start();
+      setMicOn(true);
+    } catch {
+      setMicOn(false);
+    }
+  }
+
+  function speak(content: string) {
+    window.speechSynthesis.cancel();
+    const plain = content.replace(/\$+/g, "").replace(/[*_`#]/g, "");
+    const utterance = new SpeechSynthesisUtterance(plain);
+    utterance.lang = speechLocale(lang);
+    window.speechSynthesis.speak(utterance);
+  }
+
+  async function copy(m: Message) {
+    try {
+      await navigator.clipboard.writeText(m.content);
+      setCopied(m.id);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const completed = progress.filter((item) => item.status === "mastered").length;
+  const visibleChats = chats.filter((c) =>
+    chatDisplayTitle(c.subject, c.grade, lang).toLowerCase().includes(search.toLowerCase()),
+  );
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-3.5rem)] max-w-6xl flex-col px-3 py-3">
-      <KidTabs />
-
-      <div className="flex flex-1 gap-3 overflow-hidden">
-        {/* Список чатов */}
-        <aside className="flex w-56 shrink-0 flex-col rounded-xl border border-slate-200 bg-white sm:w-72">
-          <div className="flex items-center justify-between border-b border-slate-100 px-3 py-3">
-            <p className="text-sm font-semibold">{t("chat.chats")}</p>
-            <button
-              onClick={() => setShowNew(true)}
-              className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
-              {t("chat.new")}
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2">
-            {chats.map((c) => {
-              const done = c.progress.filter((p) => p.status === "mastered").length;
-              return (
-                <button
-                  key={c.id}
-                  onClick={() => setActiveId(c.id)}
-                  className={`mb-1 w-full rounded-xl px-3 py-2 text-left transition ${
-                    activeId === c.id ? "bg-indigo-50 ring-1 ring-indigo-200" : "hover:bg-slate-50"
-                  }`}
-                >
-                  <p className="truncate text-sm font-semibold">{chatDisplayTitle(c.subject, c.grade, lang)}</p>
-                  <p className="text-xs text-slate-500">
-                    {t("chat.topics_done", { n: done, m: c.progress.length })}
-                    {c.bookName ? " · 📚" : ""}
-                  </p>
-                </button>
-              );
+    <div className="mentor-page page-enter">
+      <div className="mentor-heading">
+        <div>
+          <span className="eyebrow">
+            {p({
+              ru: "FIREBASE AI · ПЕРСОНАЛЬНЫЙ МЕНТОР 5–9 КЛАССОВ",
+              kk: "FIREBASE AI · 5–9 СЫНЫП ЖЕКЕ ТӘЛІМГЕРІ",
+              tg: "FIREBASE AI · УСТОДИ ШАХСИИ СИНФҲОИ 5–9",
             })}
-            {chats.length === 0 && (
-              <p className="px-3 py-8 text-center text-xs text-slate-400">{t("chat.empty")}</p>
-            )}
-          </div>
-        </aside>
+          </span>
+          <h1>
+            {p({
+              ru: "Разберёмся в теме вместе.",
+              kk: "Тақырыпты бірге түсінеміз.",
+              tg: "Мавзӯъро якҷоя мефаҳмем.",
+            })}
+          </h1>
+        </div>
+        <Link href="/learn" className="text-link">
+          <Icon name="book" size={16} />
+          {p({ ru: "Мини-уроки", kk: "Шағын сабақтар", tg: "Дарсҳои кӯтоҳ" })}
+          <Icon name="arrow" size={16} />
+        </Link>
+      </div>
 
-        {/* Переписка */}
-        <section className="flex flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
-          {!activeChat ? (
-            <div className="flex flex-1 items-center justify-center px-6 text-center text-slate-400">
-              {t("chat.empty")}
-            </div>
+      {isDemo && (
+        <div className="game-notice" role="status">
+          <Icon name="spark" size={18} />
+          <p>
+            {p({
+              ru: `Демо-режим: попробуй AI-ментора прямо сейчас (осталось ${demoRemaining} сообщ.). Войди как ученик, чтобы сохранять историю, прогресс и загружать PDF-учебник.`,
+              kk: `Демо-режим: тіркеусіз сөйлесіп көр (${demoRemaining} хабарлама қалды). Прогресс пен PDF-оқулықты сақтау үшін оқушы ретінде кір.`,
+              tg: `Реҷаи демо: AI-устодро ҳозир санҷ (${demoRemaining} паём монд). Барои сабти таърих, пешравӣ ва китоби PDF ҳамчун хонанда ворид шав.`,
+            })}
+          </p>
+          <Link href="/login">
+            {p({ ru: "Войти", kk: "Кіру", tg: "Ворид" })}
+            <Icon name="arrow" size={15} />
+          </Link>
+        </div>
+      )}
+
+      <div className="mentor-layout">
+        <aside className="mentor-library">
+          {isDemo ? (
+            <>
+              <div className="library-title">
+                <h2>{p({ ru: "Предмет и класс", kk: "Пән мен сынып", tg: "Фан ва синф" })}</h2>
+                <span>5–9</span>
+              </div>
+              <div className="subject-list">
+                {CHAT_TEMPLATES.map((tpl, idx) => (
+                  <button
+                    key={`${tpl.subject}-${tpl.grade}`}
+                    disabled={sending}
+                    className={`subject-item ${idx === demoTemplateIdx ? "active" : ""}`}
+                    aria-pressed={idx === demoTemplateIdx}
+                    onClick={() => {
+                      setDemoTemplateIdx(idx);
+                      setDemoTopicId(tpl.topics[0].id);
+                      setMessages([]);
+                      setLastMeta(null);
+                      setDemoMasterySteps(0);
+                    }}
+                  >
+                    <span className="subject-monogram">{tpl.symbol}</span>
+                    <div>
+                      <strong>{chatDisplayTitle(tpl.subject, tpl.grade, lang)}</strong>
+                      <small>
+                        {tpl.topics.length}{" "}
+                        {p({ ru: "тем", kk: "тақырып", tg: "мавзӯъ" })}
+                      </small>
+                    </div>
+                    <Icon name="chevron" size={14} />
+                  </button>
+                ))}
+              </div>
+            </>
           ) : (
             <>
-              <div className="border-b border-slate-100 px-4 py-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="relative">
-                      <span className="text-3xl">{game?.forest.petEmoji ?? "🦊"}</span>
-                      {game?.forest.petHat && (
-                        <span className="absolute -right-2 -top-1 text-lg">{hatEmoji(game.forest.petHat)}</span>
-                      )}
-                    </div>
-                    <div>
-                      <p className="font-semibold">
-                        {t("chat.mentor")} {mood}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {chatDisplayTitle(activeChat.subject, activeChat.grade, lang)}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {combo >= 2 && (
-                      <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-semibold text-orange-700">
-                        {t("chat.combo", { n: combo })}
-                      </span>
-                    )}
-                    <Link
-                      href="/forest"
-                      className="flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      🌲 {forest.level} · {forest.xp} XP · 🪙 {game?.forest.coins ?? 0}
-                    </Link>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {progress.map((p) => (
+              <div className="library-title">
+                <h2>{p({ ru: "Мои предметы", kk: "Менің пәндерім", tg: "Фанҳои ман" })}</h2>
+                <span>{chats.length}</span>
+              </div>
+              <button
+                className="new-subject-button"
+                disabled={!isChild || sending || bookBusy || micOn}
+                onClick={() => setShowNew(true)}
+              >
+                <Icon name="plus" size={18} />
+                {p({ ru: "Добавить предмет", kk: "Пән қосу", tg: "Илова кардани фан" })}
+              </button>
+              <label className="chat-search">
+                <Icon name="search" size={15} />
+                <input
+                  aria-label={p({ ru: "Найти предмет", kk: "Пәнді іздеу", tg: "Ҷустуҷӯи фан" })}
+                  placeholder={p({ ru: "Найти предмет", kk: "Пәнді іздеу", tg: "Ҷустуҷӯи фан" })}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </label>
+              <div className="subject-list">
+                {visibleChats.map((c) => {
+                  const done = c.progress.filter((item) => item.status === "mastered").length;
+                  const stuck = c.progress.some((item) => item.status === "stuck");
+                  return (
                     <button
-                      key={p.topicId}
-                      onClick={() => setTopicId(p.topicId)}
-                      className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition ${
-                        topicId === p.topicId
-                          ? "border-indigo-600 bg-indigo-600 text-white"
-                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                      }`}
+                      key={c.id}
+                      disabled={sending || bookBusy || micOn}
+                      className={`subject-item ${c.id === activeId ? "active" : ""}`}
+                      aria-pressed={c.id === activeId}
+                      onClick={() => {
+                        if (detailError && c.id === activeId) setReloadChat((v) => v + 1);
+                        else setActiveId(c.id);
+                      }}
                     >
-                      <span className={`h-2 w-2 rounded-full ${statusDot[p.status]}`} />
-                      {topicName(lang, p.topicId)}
+                      <span className="subject-monogram">{subjectSymbol(c.subject)}</span>
+                      <div>
+                        <strong>{chatDisplayTitle(c.subject, c.grade, lang)}</strong>
+                        <small>
+                          {p({ ru: "Понято", kk: "Меңгерілді", tg: "Фаҳмида шуд" })}: {done}/
+                          {c.progress.length}
+                          {stuck &&
+                            ` · ${p({ ru: "трудность", kk: "қиындық", tg: "душворӣ" })}`}
+                          {c.bookName && <Icon name="file" size={11} />}
+                        </small>
+                      </div>
+                      <Icon name="chevron" size={14} />
+                    </button>
+                  );
+                })}
+                {loadingList && !chats.length ? (
+                  <p className="library-empty">
+                    {p({ ru: "Загружаем предметы…", kk: "Пәндер жүктелуде…", tg: "Боркунии фанҳо…" })}
+                  </p>
+                ) : (
+                  !visibleChats.length && (
+                    <p className="library-empty">
+                      {search
+                        ? p({ ru: "Ничего не нашлось", kk: "Ештеңе табылмады", tg: "Чизе ёфт нашуд" })
+                        : p({
+                            ru: "Добавь первый предмет — у каждого своя история и учебник.",
+                            kk: "Бірінші пәніңді қос — әр пәннің өз тақырыптары мен оқулығы болады.",
+                            tg: "Фанни аввалро илова кун — ҳар фан таърих ва китоби худро дорад.",
+                          })}
+                    </p>
+                  )
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+
+        <section
+          className="mentor-conversation"
+          aria-label={p({
+            ru: "Переписка с наставником",
+            kk: "Тәлімгермен чат",
+            tg: "Суҳбат бо AI-устод",
+          })}
+        >
+          <header className="conversation-header">
+            <div className="mentor-avatar">
+              <Mascot />
+            </div>
+            <div>
+              <h2>
+                Mento <span>AI</span>
+              </h2>
+              <p>
+                <i />
+                {lastMeta
+                  ? PHASE_LABELS[lastMeta.phase][lang]
+                  : p({
+                      ru: "Объясняет, направляет и проверяет понимание",
+                      kk: "Түсіндіреді, бағыттайды, түсінуді тексереді",
+                      tg: "Мефаҳмонад, роҳнамоӣ мекунад ва фаҳмишро месанҷад",
+                    })}
+              </p>
+            </div>
+            {lastMeta?.stuck && (
+              <span className="phase-pill stuck">
+                {p({
+                  ru: "Разбираем шаг подробнее",
+                  kk: "Қадамдап талдаймыз",
+                  tg: "Қадамро муфассал мефаҳмем",
+                })}
+              </span>
+            )}
+            <button
+              className={`conversation-tools ${showTools ? "active" : ""}`}
+              aria-label={p({
+                ru: "Открыть панель темы",
+                kk: "Сабақтың құралдары",
+                tg: "Кушодани панели мавзӯъ",
+              })}
+              aria-expanded={showTools}
+              onClick={() => setShowTools(!showTools)}
+            >
+              <Icon name="book" size={19} />
+            </button>
+          </header>
+
+          {(isDemo || active) && (
+            <div className="conversation-topic-bar">
+              <span>
+                {isDemo
+                  ? chatDisplayTitle(demoTemplate.subject, demoTemplate.grade, lang)
+                  : chatDisplayTitle(active!.subject, active!.grade, lang)}
+              </span>
+              <Icon name="chevron" size={12} />
+              <select
+                aria-label={p({ ru: "Тема занятия", kk: "Тақырыпты таңдау", tg: "Мавзӯи дарс" })}
+                value={currentTopicId}
+                disabled={sending}
+                onChange={(e) => {
+                  if (isDemo) {
+                    setDemoTopicId(e.target.value);
+                    setDemoMasterySteps(0);
+                  } else {
+                    setTopicId(e.target.value);
+                  }
+                }}
+              >
+                {isDemo
+                  ? demoTemplate.topics.map((tp) => (
+                      <option value={tp.id} key={tp.id}>
+                        {topicName(lang, tp.id)}
+                      </option>
+                    ))
+                  : progress.map((item) => (
+                      <option value={item.topicId} key={item.topicId}>
+                        {topicName(lang, item.topicId)}
+                      </option>
+                    ))}
+              </select>
+              <div className="mode-pills" role="group" aria-label={p({ ru: "Режим", kk: "Режим", tg: "Реҷа" })}>
+                {STARTERS.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={mode === s.id ? "active" : ""}
+                    onClick={() => setMode(s.id)}
+                  >
+                    {s.title[lang]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div
+            ref={messageList}
+            className="conversation-messages"
+            role="log"
+            aria-live="polite"
+            aria-relevant="additions"
+            aria-busy={loadingChat || sending}
+          >
+            {loadingChat ? (
+              <div className="conversation-loading">
+                <span className="loading-dot" />
+                {p({
+                  ru: "Загружаем переписку…",
+                  kk: "Әңгімені жалғастырамыз…",
+                  tg: "Боркунии суҳбат…",
+                })}
+              </div>
+            ) : messages.length === 0 ? (
+              <div className="mentor-welcome">
+                <div className="welcome-orbit">
+                  <Mascot />
+                  <span>
+                    <Icon name="bulb" size={22} />
+                  </span>
+                  <span>
+                    <Icon name="book" size={20} />
+                  </span>
+                </div>
+                <span className="eyebrow">
+                  {p({
+                    ru: "ОШИБАТЬСЯ МОЖНО. СПРАШИВАТЬ — ТОЖЕ.",
+                    kk: "ҚАТЕЛЕСУГЕ БОЛАДЫ. СҰРАУҒА ДА.",
+                    tg: "ХАТО КАРДАН МУМКИН АСТ. ПУРСИДАН ҲАМ.",
+                  })}
+                </span>
+                <h2>
+                  {currentTopicId
+                    ? p({
+                        ru: `Как разберём тему «${topicName(lang, currentTopicId)}»?`,
+                        kk: `«${topicName(lang, currentTopicId)}» тақырыбын қалай талдаймыз?`,
+                        tg: `Мавзӯи «${topicName(lang, currentTopicId)}»-ро чӣ тавр меомӯзем?`,
+                      })
+                    : p({
+                        ru: "Что хочется понять сегодня?",
+                        kk: "Бүгін нені түсінгің келеді?",
+                        tg: "Имрӯз чиро фаҳмидан мехоҳӣ?",
+                      })}
+                </h2>
+                <p>
+                  {p({
+                    ru: "Готовый ответ не спишем — зато разложим тему на понятные шаги, пока не станет действительно ясно.",
+                    kk: "Дайын жауап бермеймін — есесіне тақырыпты өзің түсініп кететіндей қарапайым қадамдарға бөлеміз.",
+                    tg: "Ҷавоби тайёр намедиҳам — аммо мавзӯъро ба қадамҳои фаҳмо тақсим мекунем, то худат фаҳмӣ.",
+                  })}
+                </p>
+                <div className="conversation-starters">
+                  {STARTERS.map((s) => (
+                    <button
+                      key={s.id}
+                      disabled={loadingChat || (!isDemo && !active)}
+                      onClick={() => {
+                        if (!isDemo && !active) {
+                          setShowNew(true);
+                          setMode(s.id);
+                        } else {
+                          chooseStarter(s.id);
+                        }
+                      }}
+                      className={mode === s.id ? "selected" : ""}
+                    >
+                      <Icon name={s.icon} size={22} />
+                      <strong>{s.title[lang]}</strong>
+                      <span>{s.desc[lang]}</span>
                     </button>
                   ))}
                 </div>
-
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                  <input ref={bookInputRef} type="file" accept="application/pdf,.pdf" hidden onChange={onBookFile} />
-                  <button
-                    onClick={() => bookInputRef.current?.click()}
-                    disabled={bookLoading}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    {bookLoading ? t("chat.uploading") : t("chat.upload_book")}
+                {!isDemo && !active && isChild && (
+                  <button className="button primary" onClick={() => setShowNew(true)}>
+                    {p({
+                      ru: "Выбрать первый предмет",
+                      kk: "Бірінші пәнді таңдау",
+                      tg: "Интихоби фанни аввал",
+                    })}
+                    <Icon name="arrow" size={17} />
                   </button>
-                  <button
-                    onClick={() => setTimerOn((v) => !v)}
-                    className={`rounded-lg border px-3 py-1.5 font-medium ${
-                      timerOn ? "border-red-300 bg-red-50 text-red-700" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    {timerOn ? `${t("chat.timer_off")} ${mm}:${ss}` : t("chat.timer")}
-                  </button>
-                  {book.fileName ? (
-                    <span className="text-emerald-700">✓ {book.fileName}</span>
-                  ) : (
-                    <span className="text-slate-400">{t("chat.book_none")}</span>
-                  )}
-                </div>
-                {bookError && <p className="mt-1 text-xs text-red-600">{bookError}</p>}
-              </div>
-
-              <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                {messages.length === 0 && (
-                  <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl bg-slate-100 px-4 py-2.5 text-sm text-slate-800">
-                      <p className="whitespace-pre-wrap">{t("chat.greeting")}</p>
-                    </div>
-                  </div>
                 )}
+              </div>
+            ) : (
+              <>
+                <div className="conversation-date">
+                  <span />
+                  {currentTopicId ? topicName(lang, currentTopicId) : "Mento"}
+                  <span />
+                </div>
                 {messages.map((m) => (
-                  <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                    <div
-                      className={`group max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
-                        m.role === "user" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-800"
-                      }`}
-                    >
-                      {m.role === "user" ? (
-                        <p className="whitespace-pre-wrap">{m.content}</p>
+                  <article key={m.id} className={`conversation-message ${m.role}`}>
+                    <span className="message-avatar">
+                      {m.role === "assistant" ? (
+                        <Mascot />
                       ) : (
-                        <>
-                          <Markdown>{m.content}</Markdown>
+                        <span className="student-initial">
+                          {(user?.name ?? p({ ru: "У", kk: "О", tg: "Х" })).slice(0, 1).toUpperCase()}
+                        </span>
+                      )}
+                    </span>
+                    <div className="message-content">
+                      <span className="message-author">
+                        {m.role === "assistant"
+                          ? "Mento"
+                          : user?.name || p({ ru: "Ты", kk: "Сен", tg: "Ту" })}
+                      </span>
+                      <div className="message-bubble">
+                        {m.image && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={m.image} alt="Фото задачи" className="message-photo" />
+                        )}
+                        {m.role === "assistant" ? (
+                          m.content ? (
+                            <Markdown>{m.content}</Markdown>
+                          ) : (
+                            <span className="streaming-placeholder">
+                              {p({
+                                ru: "Подбирает шаг…",
+                                kk: "Ойлануда…",
+                                tg: "Қадам интихоб мекунад…",
+                              })}
+                            </span>
+                          )
+                        ) : (
+                          <p>
+                            <EmojiText>{m.content}</EmojiText>
+                          </p>
+                        )}
+                      </div>
+                      {m.role === "assistant" && m.content && (
+                        <div className="message-actions">
+                          {ttsAvailable && (
+                            <button
+                              aria-label={p({
+                                ru: "Прочитать вслух",
+                                kk: "Дауыстап оқу",
+                                tg: "Бо овоз хондан",
+                              })}
+                              onClick={() => speak(m.content)}
+                            >
+                              <Icon name="volume" size={14} />
+                              {p({ ru: "Послушать", kk: "Тыңдау", tg: "Гӯш кардан" })}
+                            </button>
+                          )}
                           <button
-                            onClick={() => speak(m.content)}
-                            className="mt-1 text-xs text-slate-400 hover:text-indigo-600"
-                            title={t("chat.tts")}
+                            aria-label={p({
+                              ru: "Скопировать ответ",
+                              kk: "Жауапты көшіру",
+                              tg: "Нусхабардорӣ",
+                            })}
+                            onClick={() => void copy(m)}
                           >
-                            🔊
+                            <Icon name={copied === m.id ? "check" : "copy"} size={14} />
+                            {copied === m.id
+                              ? p({ ru: "Скопировано", kk: "Көшірілді", tg: "Нусха шуд" })
+                              : p({ ru: "Копировать", kk: "Көшіру", tg: "Нусха" })}
                           </button>
-                        </>
+                        </div>
                       )}
                     </div>
-                  </div>
+                  </article>
                 ))}
-                {loading && (
-                  <div className="flex justify-start">
-                    <div className="rounded-2xl bg-slate-100 px-4 py-2.5 text-sm text-slate-500">
-                      {t("chat.thinking")}
-                    </div>
-                  </div>
-                )}
-                <div ref={bottomRef} />
-              </div>
+              </>
+            )}
+          </div>
 
-              <div className="flex flex-wrap gap-2 px-4 pb-2">
-                {quickReplies.map((key) => (
-                  <button
-                    key={key}
-                    onClick={() => send(t(key))}
-                    disabled={loading}
-                    className="rounded-full border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
-                  >
-                    {t(key)}
+          <div className="conversation-bottom">
+            {messages.length > 0 && (
+              <div className="reply-chips">
+                {[
+                  { key: "qr.hint", icon: "bulb" },
+                  { key: "qr.simpler", icon: "spark" },
+                  { key: "qr.check", icon: "check" },
+                  { key: "qr.next", icon: "arrow" },
+                ].map((q) => (
+                  <button key={q.key} disabled={!canWrite} onClick={() => void send(t(q.key))}>
+                    <Icon name={q.icon} size={13} />
+                    {t(q.key)}
                   </button>
                 ))}
               </div>
+            )}
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  send();
+            {error && !showNew && (
+              <p className="composer-error" role="alert">
+                <Icon name="info" size={15} />
+                {error}
+              </p>
+            )}
+
+            {pendingImage && (
+              <div className="composer-photo-preview">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={pendingImage} alt="Прикреплённое фото" />
+                <span>
+                  {p({
+                    ru: "Фото задачи прикреплено",
+                    kk: "Есеп фотосы тіркелді",
+                    tg: "Акси масъала замима шуд",
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingImage(null)}
+                  aria-label={p({ ru: "Убрать фото", kk: "Фотоны өшіру", tg: "Нест кардани акс" })}
+                >
+                  <Icon name="close" size={15} />
+                </button>
+              </div>
+            )}
+
+            <form
+              className={`mentor-composer ${sending ? "is-sending" : ""}`}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send();
+              }}
+            >
+              <textarea
+                ref={composer}
+                aria-label={p({
+                  ru: "Сообщение для Mento",
+                  kk: "Mento-ға хабарлама",
+                  tg: "Паём барои Mento",
+                })}
+                placeholder={
+                  isDemo && demoRemaining === 0
+                    ? p({
+                        ru: "Демо-лимит исчерпан — войди, чтобы продолжить",
+                        kk: "Демо-лимит аяқталды — жалғастыру үшін кір",
+                        tg: "Лимити демо тамом шуд — барои идома ворид шав",
+                      })
+                    : !isDemo && !active
+                      ? p({
+                          ru: "Сначала выбери предмет",
+                          kk: "Алдымен пәнді таңда",
+                          tg: "Аввал фанро интихоб кун",
+                        })
+                      : p({
+                          ru: "Напиши условие задачи, свой вопрос или прикрепи фото…",
+                          kk: "Тапсырманы жаз, сұрақ қой немесе фото тірке…",
+                          tg: "Шарти масъаларо навис, савол деҳ ё акс фирист…",
+                        })
+                }
+                value={input}
+                maxLength={8000}
+                disabled={!canWrite}
+                onChange={(e) => draft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void send();
+                  }
                 }}
-                className="flex items-center gap-2 px-4 pb-4"
-              >
-                {canSpeak && (
+              />
+              <div className="composer-actions">
+                <input type="file" hidden ref={photoInput} accept="image/*" onChange={pickPhoto} />
+                <button
+                  type="button"
+                  aria-label={p({
+                    ru: "Прикрепить фото задачи",
+                    kk: "Есептің фотосын қосу",
+                    tg: "Илова кардани акси масъала",
+                  })}
+                  title={p({
+                    ru: "Прикрепить фото задачи",
+                    kk: "Есептің фотосын қосу",
+                    tg: "Илова кардани акси масъала",
+                  })}
+                  disabled={!canWrite}
+                  onClick={() => photoInput.current?.click()}
+                >
+                  <Icon name="camera" size={18} />
+                </button>
+                {!isDemo && (
+                  <>
+                    <input
+                      type="file"
+                      hidden
+                      ref={bookInput}
+                      accept="application/pdf,.pdf"
+                      onChange={uploadBook}
+                    />
+                    <button
+                      type="button"
+                      aria-label={p({
+                        ru: "Прикрепить PDF-учебник",
+                        kk: "PDF оқулық жүктеу",
+                        tg: "Бор кардани китоби PDF",
+                      })}
+                      title={p({
+                        ru: "Прикрепить PDF-учебник",
+                        kk: "PDF оқулық жүктеу",
+                        tg: "Бор кардани китоби PDF",
+                      })}
+                      disabled={!canWrite}
+                      onClick={() => bookInput.current?.click()}
+                    >
+                      <Icon name="upload" size={18} />
+                    </button>
+                  </>
+                )}
+                {speechAvailable && (
                   <button
                     type="button"
-                    onClick={startSpeech}
-                    className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border text-lg ${
-                      micOn ? "border-red-300 bg-red-50" : "border-slate-300 bg-white hover:bg-slate-50"
-                    }`}
-                    title={t("chat.mic")}
+                    className={micOn ? "mic-active" : ""}
+                    disabled={!canWrite}
+                    aria-pressed={micOn}
+                    aria-label={p({
+                      ru: "Продиктовать сообщение",
+                      kk: "Дауыспен айту",
+                      tg: "Бо овоз гуфтан",
+                    })}
+                    onClick={dictate}
                   >
-                    🎤
+                    <Icon name="mic" size={18} />
                   </button>
                 )}
-                <input
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  placeholder={t("chat.input_placeholder")}
-                  className="h-12 flex-1 rounded-xl border border-slate-300 bg-white px-4 text-base outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
-                />
+                <span className="composer-attachment">
+                  {bookBusy ? (
+                    p({ ru: "Загружаем PDF…", kk: "Жүктелуде…", tg: "Боркунии PDF…" })
+                  ) : bookName ? (
+                    <>
+                      <Icon name="file" size={13} />
+                      {bookName}
+                    </>
+                  ) : (
+                    ""
+                  )}
+                </span>
                 <button
+                  className="send-message"
                   type="submit"
-                  disabled={loading || !input.trim()}
-                  className="h-12 shrink-0 rounded-xl bg-indigo-600 px-5 text-base font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
+                  disabled={!canWrite || (!input.trim() && !pendingImage)}
+                  aria-label={p({ ru: "Отправить", kk: "Жіберу", tg: "Фиристодан" })}
                 >
-                  {t("chat.send")}
+                  <Icon name={sending ? "clock" : "send"} size={18} />
                 </button>
-              </form>
-            </>
-          )}
+              </div>
+            </form>
+            <div className="composer-footnote">
+              <span>
+                {p({
+                  ru: "Помогаю понять тему, а не просто списать ответ.",
+                  kk: "Дайын жауап емес, түсінуге көмектесемін.",
+                  tg: "Барои фаҳмидани мавзӯъ кӯмак мекунам, на барои рӯйнавис.",
+                })}
+              </span>
+              <span>Enter ↵ · Shift + Enter</span>
+            </div>
+          </div>
         </section>
+
+        <aside className={`mentor-guide ${showTools ? "tools-open" : ""}`}>
+          <div className="guide-heading">
+            <span className="eyebrow">
+              {p({ ru: "ПРОГРЕСС ПО ТЕМЕ", kk: "ТҮСІНУ ПРОГРЕСІ", tg: "ПЕШРАВӢ ДАР МАВЗӮЪ" })}
+            </span>
+            <button
+              className="guide-close"
+              onClick={() => setShowTools(false)}
+              aria-label={p({ ru: "Закрыть панель", kk: "Жабу", tg: "Пӯшидан" })}
+            >
+              <Icon name="close" size={17} />
+            </button>
+          </div>
+
+          <section className="guide-progress">
+            <div className="section-heading">
+              <h2>
+                {currentTopicId
+                  ? topicName(lang, currentTopicId)
+                  : p({ ru: "Тема", kk: "Тақырып", tg: "Мавзӯъ" })}
+              </h2>
+              <Icon name="target" size={18} />
+            </div>
+            <strong>
+              {currentMasterySteps}
+              <span> / 3</span>
+            </strong>
+            <p>
+              {currentMasterySteps >= 3
+                ? p({
+                    ru: "Тема подтверждена с пониманием!",
+                    kk: "Тақырып түсінікті болды!",
+                    tg: "Мавзӯъ бо фаҳмиш тасдиқ шуд!",
+                  })
+                : p({
+                    ru: "подтверждённых шагов до освоения темы",
+                    kk: "тақырыпты бекітуге арналған түсінген қадам",
+                    tg: "қадамҳои тасдиқшуда то аз худ кардани мавзӯъ",
+                  })}
+            </p>
+            <div className="mastery-steps" aria-hidden="true">
+              {[0, 1, 2].map((i) => (
+                <span key={i} className={i < currentMasterySteps ? "done" : ""} />
+              ))}
+            </div>
+            {lastMeta?.weakSpot && (
+              <div className="weak-spot-box">
+                <Icon name="info" size={15} />
+                <div>
+                  <small>
+                    {p({
+                      ru: "На что обратить внимание:",
+                      kk: "Назар аударайық:",
+                      tg: "Ба чӣ диққат диҳем:",
+                    })}
+                  </small>
+                  <strong>{lastMeta.weakSpot}</strong>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {!isDemo && (
+            <section className="guide-progress">
+              <div className="section-heading">
+                <h2>{p({ ru: "Темы предмета", kk: "Пән тақырыптары", tg: "Мавзӯъҳои фан" })}</h2>
+                <span className="count-label">
+                  {completed}/{progress.length}
+                </span>
+              </div>
+              <div className="guide-topics">
+                {progress.map((item) => (
+                  <button
+                    key={item.topicId}
+                    disabled={!canWrite}
+                    className={`${item.topicId === topicId ? "active" : ""} ${item.status === "mastered" ? "done" : ""} ${item.status === "stuck" ? "stuck" : ""}`}
+                    onClick={() => setTopicId(item.topicId)}
+                  >
+                    <span>
+                      <Icon
+                        name={
+                          item.status === "mastered"
+                            ? "check"
+                            : item.status === "stuck"
+                              ? "info"
+                              : item.topicId === topicId
+                                ? "play"
+                                : "book"
+                        }
+                        size={12}
+                      />
+                    </span>
+                    {topicName(lang, item.topicId)}
+                  </button>
+                ))}
+              </div>
+              {!progress.length && (
+                <p className="guide-empty">
+                  {p({
+                    ru: "Темы появятся здесь, когда выберешь предмет.",
+                    kk: "Пәнді таңдағанда тақырыптар осында пайда болады.",
+                    tg: "Вақте ки фанро интихоб кунӣ, мавзӯъҳо ин ҷо пайдо мешаванд.",
+                  })}
+                </p>
+              )}
+            </section>
+          )}
+
+          {!isDemo && (
+            <section className="guide-book">
+              <span className="guide-book-icon">
+                <Icon name="book" size={26} />
+              </span>
+              <h2>{p({ ru: "По твоему учебнику", kk: "Өз оқулығыңмен", tg: "Аз рӯи китоби ту" })}</h2>
+              <p>
+                {bookName ??
+                  p({
+                    ru: "Загрузи PDF — Mento будет опираться на определения и методы твоего учебника.",
+                    kk: "PDF жүкте — Mento түсіндірмеде оқулығыңа сүйенеді.",
+                    tg: "Китоби PDF-ро бор кун — Mento ба таърифу усулҳои китоби ту такя мекунад.",
+                  })}
+              </p>
+              <button
+                disabled={!canWrite}
+                className="button secondary full-width"
+                onClick={() => bookInput.current?.click()}
+              >
+                <Icon name="upload" size={15} />
+                {bookBusy
+                  ? p({ ru: "Загружаем…", kk: "Жүктелуде…", tg: "Боркунӣ…" })
+                  : bookName
+                    ? p({ ru: "Заменить PDF", kk: "Ауыстыру", tg: "Иваз кардани PDF" })
+                    : p({ ru: "Добавить учебник", kk: "Оқулық қосу", tg: "Илова кардани китоб" })}
+              </button>
+            </section>
+          )}
+
+          <div className="guide-reminder">
+            <Icon name="heart" size={17} />
+            <p>
+              {p({
+                ru: "«Я не понял» — не слабость. Это начало настоящего понимания.",
+                kk: "«Түсінбедім» деу — әлсіздік емес. Бұл — нағыз үйренудің бастамасы.",
+                tg: "«Нафаҳмидам» гуфтан заифӣ нест. Ин оғози фаҳмиши ҳақиқист.",
+              })}
+            </p>
+          </div>
+        </aside>
       </div>
 
-      {/* Новый чат */}
-      {showNew && (
-        <div className="fixed inset-0 z-20 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6">
-            <h2 className="text-lg font-bold">{t("chat.new_title")}</h2>
-            <p className="mt-1 text-sm text-slate-500">{t("chat.pick")}</p>
-            <div className="mt-4 space-y-2">
-              {CHAT_TEMPLATES.map((tmpl) => (
-                <button
-                  key={`${tmpl.subject}-${tmpl.grade}`}
-                  onClick={() => createChat(tmpl.subject, tmpl.grade)}
-                  className="w-full rounded-xl border border-slate-200 px-4 py-3 text-left hover:border-indigo-300 hover:bg-indigo-50"
-                >
-                  <p className="font-semibold">{chatDisplayTitle(tmpl.subject, tmpl.grade, lang)}</p>
-                  <p className="text-xs text-slate-500">
-                    {tmpl.topics.map((tp) => topicName(lang, tp.id)).join(" · ")}
-                  </p>
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={() => setShowNew(false)}
-              className="mt-4 w-full rounded-xl border border-slate-300 px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              {t("chat.cancel")}
-            </button>
-          </div>
+      <Modal
+        open={showNew}
+        onClose={() => {
+          if (!creating) setShowNew(false);
+        }}
+        title={t("chat.new_title")}
+      >
+        <div className="dialog-symbol">
+          <Icon name="book" size={27} />
         </div>
-      )}
-
-      {/* Онбординг */}
-      {showOnboard && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6">
-            <h2 className="text-xl font-bold">
-              {game?.forest.petEmoji ?? "🦊"} {t("onboard.title")}
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">{t("onboard.text")}</p>
-
-            <p className="mt-4 text-sm font-medium text-slate-700">{t("onboard.pet")}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {PETS.map((p) => (
-                <button
-                  key={p}
-                  onClick={() => setPetChoice(p)}
-                  className={`flex h-12 w-12 items-center justify-center rounded-xl border text-2xl ${
-                    petChoice === p ? "border-indigo-600 bg-indigo-50" : "border-slate-200"
-                  }`}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
-
-            <p className="mt-4 text-sm font-medium text-slate-700">{t("onboard.avatar")}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {AVATARS.map((a) => (
-                <button
-                  key={a}
-                  onClick={() => setAvatarChoice(a)}
-                  className={`flex h-12 w-12 items-center justify-center rounded-xl border text-2xl ${
-                    avatarChoice === a ? "border-indigo-600 bg-indigo-50" : "border-slate-200"
-                  }`}
-                >
-                  {a}
-                </button>
-              ))}
-            </div>
-
+        <h2>
+          {p({
+            ru: "Какой предмет добавим?",
+            kk: "Қай пәннен бастаймыз?",
+            tg: "Кадом фанро илова кунем?",
+          })}
+        </h2>
+        <p>
+          {p({
+            ru: "Выбери предмет и класс (5–9 классы). У каждого будут свои темы и учебник.",
+            kk: "Пән мен сыныпты таңда (5–9 сынып). Әрқайсысында жеке тақырыптар мен прогресс болады.",
+            tg: "Фан ва синфро интихоб кун (синфҳои 5–9). Ҳар кадом мавзӯъ ва китоби худро дорад.",
+          })}
+        </p>
+        <div className="subject-options">
+          {CHAT_TEMPLATES.map((template) => (
             <button
-              onClick={finishOnboard}
-              className="mt-5 h-11 w-full rounded-xl bg-indigo-600 font-bold text-white hover:bg-indigo-700"
+              disabled={creating}
+              key={`${template.subject}-${template.grade}`}
+              onClick={() => void createChat(template.subject, template.grade)}
             >
-              {t("onboard.start")}
+              <span className="subject-monogram">{template.symbol}</span>
+              <div>
+                <strong>{chatDisplayTitle(template.subject, template.grade, lang)}</strong>
+                <small>{template.topics.map((tp) => topicName(lang, tp.id)).join(" · ")}</small>
+              </div>
+              <Icon name="arrow" size={17} />
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Празднование */}
-      {celebrate && (
-        <div className="pointer-events-none fixed inset-0 z-30 overflow-hidden">
-          {Array.from({ length: 14 }).map((_, i) => (
-            <span
-              key={i}
-              className="confetti-piece"
-              style={{ left: `${5 + i * 6.5}%`, animationDelay: `${(i % 5) * 0.12}s` }}
-            >
-              {CONFETTI[i % CONFETTI.length]}
-            </span>
           ))}
-          <div className="flex h-full items-center justify-center p-4">
-            <div className="pop-in rounded-2xl bg-white p-8 text-center shadow-xl">
-              <p className="text-5xl">🎉</p>
-              <p className="mt-3 text-xl font-bold">{t("celeb.title")}</p>
-              <p className="mt-1 text-slate-500">{t("celeb.text")}</p>
-            </div>
-          </div>
         </div>
-      )}
+        {error && (
+          <p className="game-feedback error" role="alert">
+            {error}
+          </p>
+        )}
+      </Modal>
 
-      {/* Квест выполнен */}
-      {questToast && (
-        <div className="fixed bottom-6 left-1/2 z-30 -translate-x-1/2 rounded-2xl bg-indigo-600 px-5 py-3 text-center text-white shadow-xl">
-          <p className="font-bold">🎯 {t("quest.done")}</p>
-          <p className="text-xs">{t("quest.reward")}</p>
+      {masteredToast && (
+        <div className="learning-celebration" role="status">
+          <span>
+            <Icon name="check" size={24} />
+          </span>
+          <div>
+            <strong>
+              {p({
+                ru: "Тема освоена с пониманием!",
+                kk: "Тақырып меңгерілді!",
+                tg: "Мавзӯъ бо фаҳмиш аз худ шуд!",
+              })}
+            </strong>
+            <p>{currentTopicId ? topicName(lang, currentTopicId) : ""} · 3 / 3</p>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+export default function ChatPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="standard-page" role="status">
+          Mento…
+        </div>
+      }
+    >
+      <ChatWorkspace />
+    </Suspense>
   );
 }

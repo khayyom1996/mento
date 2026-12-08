@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { loginChild, setSession } from "@/lib/auth";
+import { loginChild, setChildSession } from "@/lib/auth";
 
 export async function POST(req: Request) {
   let body: { familyCode?: string; pin?: string } = {};
@@ -11,9 +11,10 @@ export async function POST(req: Request) {
 
   const result = await loginChild(body.familyCode ?? "", body.pin ?? "");
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: 401 });
+    const status = result.error === "FIREBASE_NOT_CONFIGURED" ? 503 : 401;
+    return NextResponse.json({ error: result.error }, { status });
   }
 
-  await setSession({ role: "child", childId: result.data.childId });
+  await setChildSession(result.data.childId);
   return NextResponse.json({ ok: true, name: result.data.name });
 }

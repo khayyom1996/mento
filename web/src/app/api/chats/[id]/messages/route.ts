@@ -1,72 +1,155 @@
-import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import * as repo from "@/lib/repo";
-import { getMentorReply } from "@/lib/mentor";
+import { streamMentorReply, type MentorMode } from "@/lib/mentor";
 import { chunkText } from "@/lib/pdf";
-import { retrieveChunks } from "@/lib/retrieve";
+import { buildRetrievalQuery, retrieveChunks } from "@/lib/retrieve";
+import { subjectName, topicName, type Lang } from "@/lib/i18n";
 import type { ChatMessage } from "@/lib/types";
+
+function sseEvent(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   const session = await getSession();
   if (!session || session.role !== "child" || !session.childId) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 
   const chat = await repo.getChat(id);
   if (!chat || chat.childId !== session.childId) {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
+    return Response.json({ error: "not_found" }, { status: 404 });
   }
 
-  let body: { messages?: ChatMessage[]; topicId?: string; lang?: string } = {};
+  let body: {
+    message?: string;
+    messages?: ChatMessage[];
+    image?: string;
+    topicId?: string;
+    mode?: MentorMode;
+    lang?: string;
+  } = {};
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "invalid JSON" }, { status: 400 });
+    return Response.json({ error: "invalid JSON" }, { status: 400 });
   }
 
-  const messages = body.messages;
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return NextResponse.json({ error: "messages[] is required" }, { status: 400 });
-  }
-  const topicId = body.topicId;
-  const lang = body.lang === "kk" ? "kk" : "ru";
+  // Принимаем новое сообщение (или последнее user-сообщение из legacy-массива),
+  // но всю прошлую историю берём ТОЛЬКО из БД (защита от подмены и переполнения контекста).
+  const userText = (
+    body.message ??
+    [...(body.messages ?? [])].reverse().find((m) => m.role === "user")?.content ??
+    ""
+  )
+    .trim()
+    .slice(0, 8000);
+  const image =
+    typeof body.image === "string" && body.image.startsWith("data:image/") && body.image.length < 3_500_000
+      ? body.image
+      : undefined;
 
-  // RAG: контекст из прикреплённой книги
-  const lastUser = [...messages].reverse().find((m) => m.role === "user");
-  const bookChunks = chat.bookText
-    ? retrieveChunks(chunkText(chat.bookText), lastUser?.content ?? "")
-    : [];
-
-  const { reply, solved } = await getMentorReply(messages, { bookChunks, lang });
-
-  const newUser = messages[messages.length - 1];
-  if (newUser && newUser.role === "user") await repo.addMessage(id, "user", newUser.content);
-  await repo.addMessage(id, "assistant", reply);
-
-  await repo.recordUserMessage(session.childId, id, topicId);
-
-  let solvedResult: { combo: number; xpGain: number; coinsGain: number } | null = null;
-  if (solved) {
-    solvedResult = await repo.recordSolved(session.childId, id, topicId);
-  } else {
-    await repo.resetCombo(session.childId);
+  if (!userText && !image) {
+    return Response.json({ error: "message or image is required" }, { status: 400 });
   }
 
-  const questCompleted = await repo.completeQuestIfNeeded(session.childId);
+  const topicId = typeof body.topicId === "string" && body.topicId ? body.topicId : undefined;
+  const mode: MentorMode =
+    body.mode === "explain" || body.mode === "check" || body.mode === "homework"
+      ? body.mode
+      : "homework";
+  const lang: Lang = body.lang === "kk" ? "kk" : body.lang === "tg" ? "tg" : "ru";
 
-  const [forest, detail] = await Promise.all([
-    repo.getForest(session.childId),
-    repo.getChatDetail(id),
+  const [child, recentRows, topicProgress] = await Promise.all([
+    repo.getChild(session.childId),
+    repo.getRecentMessages(id, 20),
+    repo.getTopicProgress(id, topicId),
   ]);
 
-  return NextResponse.json({
-    reply,
-    solved,
-    forest,
-    progress: detail?.progress ?? [],
-    combo: forest.combo,
-    questCompleted,
-    reward: solvedResult ? { xp: solvedResult.xpGain, coins: solvedResult.coinsGain } : null,
+  const effectiveContent =
+    userText ||
+    (lang === "kk"
+      ? "Суреттегі есепті бірге талдайық."
+      : lang === "tg"
+        ? "Биё масъалаи дар акс бударо якҷоя таҳлил кунем."
+        : "Помоги разобраться с задачей на фото.");
+
+  const llmMessages: ChatMessage[] = [
+    ...recentRows.map((m) => ({
+      role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
+      content: m.content,
+    })),
+    { role: "user", content: effectiveContent, ...(image ? { image } : {}) },
+  ];
+
+  const resolvedTopicName = topicId ? topicName(lang, topicId) : subjectName(lang, chat.subject);
+  const resolvedSubjectName = subjectName(lang, chat.subject);
+
+  // RAG по учебнику: тема + последние 3 сообщения ученика (с поддержкой казахского алфавита)
+  const recentUserTexts = llmMessages.filter((m) => m.role === "user").map((m) => m.content);
+  const bookChunks = chat.bookText
+    ? retrieveChunks(chunkText(chat.bookText), buildRetrievalQuery(resolvedTopicName, recentUserTexts))
+    : [];
+
+  const childId = session.childId;
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event: string, data: unknown) => {
+        controller.enqueue(encoder.encode(sseEvent(event, data)));
+      };
+
+      try {
+        const storedUserContent = image
+          ? `${effectiveContent}\n\n[Прикреплено фото задачи]`
+          : effectiveContent;
+        await repo.addMessage(id, "user", storedUserContent);
+
+        const { reply, meta } = await streamMentorReply(
+          llmMessages,
+          {
+            subjectName: resolvedSubjectName,
+            grade: chat.grade,
+            topicName: resolvedTopicName,
+            mode,
+            studentName: child?.name,
+            attempts: topicProgress?.attempts ?? 0,
+            hintsUsed: topicProgress?.hints ?? 0,
+            masterySteps: Math.floor((topicProgress?.xp ?? 0) / 10),
+            status: topicProgress?.status ?? "not_started",
+            bookChunks,
+            lang,
+          },
+          (chunk) => send("delta", { text: chunk }),
+        );
+
+        await repo.addMessage(id, "assistant", reply);
+        const outcome = await repo.applyMentorOutcome(childId, id, topicId, meta);
+        const detail = await repo.getChatDetail(id);
+
+        send("done", {
+          reply,
+          meta,
+          progress: detail?.progress ?? [],
+          masteredNow: outcome.masteredNow,
+          masterySteps: outcome.masterySteps,
+        });
+      } catch (err) {
+        console.error("chat stream error:", err);
+        send("error", { error: "stream_failed" });
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    },
   });
 }
