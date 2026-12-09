@@ -13,6 +13,7 @@ import Markdown from "@/components/Markdown";
 import EmojiText from "@/components/EmojiText";
 import { CHAT_TEMPLATES, chatDisplayTitle, subjectSymbol } from "@/lib/subjects";
 import { pick, topicName, type Lang } from "@/lib/i18n";
+import { speakNeural, stopSpeaking } from "@/lib/voice-tts";
 import type { TopicProgress } from "@/lib/types";
 import type { MentorMeta, MentorMode, MentorPhase } from "@/lib/mentor";
 
@@ -230,8 +231,8 @@ function ChatWorkspace() {
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [autoSpeak, setAutoSpeak] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [showLiveCall, setShowLiveCall] = useState(false);
-  const [ttsAvailable, setTtsAvailable] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [masteredToast, setMasteredToast] = useState(false);
 
@@ -271,12 +272,11 @@ function ChatWorkspace() {
         Boolean(navigator.mediaDevices?.getUserMedia) &&
         typeof MediaRecorder !== "undefined",
     );
-    setTtsAvailable(typeof window !== "undefined" && Boolean(window.speechSynthesis));
     return () => {
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       recordStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       sendController.current?.abort();
-      window.speechSynthesis?.cancel();
+      stopSpeaking();
     };
   }, []);
 
@@ -547,8 +547,8 @@ function ChatWorkspace() {
             }),
           );
           if (meta) setLastMeta(meta);
-          if (autoSpeak && finalReply && typeof window !== "undefined" && window.speechSynthesis) {
-            speak(finalReply);
+          if (autoSpeak && finalReply) {
+            void speakMessage(assistantId, finalReply);
           }
           if (Array.isArray(data.progress)) setProgress(data.progress as TopicProgress[]);
           if (isDemo) {
@@ -723,12 +723,17 @@ function ChatWorkspace() {
     mediaRecorderRef.current?.stop();
   }
 
-  function speak(content: string) {
-    window.speechSynthesis.cancel();
-    const plain = content.replace(/\$+/g, "").replace(/[*_`#]/g, "");
-    const utterance = new SpeechSynthesisUtterance(plain);
-    utterance.lang = speechLocale(lang);
-    window.speechSynthesis.speak(utterance);
+  async function speakMessage(id: string, content: string) {
+    if (speakingId === id) {
+      stopSpeaking();
+      setSpeakingId(null);
+      return;
+    }
+    setSpeakingId(id);
+    await speakNeural(content, lang, {
+      voice: "Aoede",
+      onEnd: () => setSpeakingId((cur) => (cur === id ? null : cur)),
+    });
   }
 
   async function copy(m: Message) {
@@ -937,24 +942,25 @@ function ChatWorkspace() {
               </span>
             )}
             <div className="header-voice-controls">
-              {ttsAvailable && (
-                <button
-                  type="button"
-                  className={`voice-toggle-btn ${autoSpeak ? "active" : ""}`}
-                  aria-pressed={autoSpeak}
-                  title={p({
-                    ru: autoSpeak ? "Автоозвучка включена" : "Включить автоозвучку ответов",
-                    kk: autoSpeak ? "Автодауыстау қосулы" : "Жауаптарды автодауыстау",
-                    tg: autoSpeak ? "Хондани худкор фаъол аст" : "Фаъол кардани хондани худкор",
-                  })}
-                  onClick={() => {
-                    if (autoSpeak) window.speechSynthesis?.cancel();
-                    setAutoSpeak((v) => !v);
-                  }}
-                >
-                  <Icon name={autoSpeak ? "volume" : "volumeOff"} size={16} />
-                </button>
-              )}
+              <button
+                type="button"
+                className={`voice-toggle-btn ${autoSpeak ? "active" : ""}`}
+                aria-pressed={autoSpeak}
+                title={p({
+                  ru: autoSpeak ? "Автоозвучка включена" : "Включить автоозвучку ответов",
+                  kk: autoSpeak ? "Автодауыстау қосулы" : "Жауаптарды автодауыстау",
+                  tg: autoSpeak ? "Хондани худкор фаъол аст" : "Фаъол кардани хондани худкор",
+                })}
+                onClick={() => {
+                  if (autoSpeak) {
+                    stopSpeaking();
+                    setSpeakingId(null);
+                  }
+                  setAutoSpeak((v) => !v);
+                }}
+              >
+                <Icon name={autoSpeak ? "volume" : "volumeOff"} size={16} />
+              </button>
               <button
                 type="button"
                 className="live-call-trigger"
@@ -1168,19 +1174,19 @@ function ChatWorkspace() {
                       </div>
                       {m.role === "assistant" && m.content && (
                         <div className="message-actions">
-                          {ttsAvailable && (
-                            <button
-                              aria-label={p({
-                                ru: "Прочитать вслух",
-                                kk: "Дауыстап оқу",
-                                tg: "Бо овоз хондан",
-                              })}
-                              onClick={() => speak(m.content)}
-                            >
-                              <Icon name="volume" size={14} />
-                              {p({ ru: "Послушать", kk: "Тыңдау", tg: "Гӯш кардан" })}
-                            </button>
-                          )}
+                          <button
+                            aria-label={p({
+                              ru: speakingId === m.id ? "Остановить озвучку" : "Прочитать вслух",
+                              kk: speakingId === m.id ? "Тоқтату" : "Дауыстап оқу",
+                              tg: speakingId === m.id ? "Боздоштан" : "Бо овоз хондан",
+                            })}
+                            onClick={() => void speakMessage(m.id, m.content)}
+                          >
+                            <Icon name={speakingId === m.id ? "stop" : "volume"} size={14} />
+                            {speakingId === m.id
+                              ? p({ ru: "Стоп", kk: "Тоқта", tg: "Ист" })
+                              : p({ ru: "Послушать", kk: "Тыңдау", tg: "Гӯш кардан" })}
+                          </button>
                           <button
                             aria-label={p({
                               ru: "Скопировать ответ",
@@ -1627,6 +1633,9 @@ function ChatWorkspace() {
       <LiveCallModal
         open={showLiveCall}
         onClose={() => setShowLiveCall(false)}
+        isDemo={isDemo}
+        chatId={activeId}
+        subject={isDemo ? demoTemplate.subject : active?.subject ?? "math"}
         subjectLabel={
           isDemo
             ? chatDisplayTitle(demoTemplate.subject, demoTemplate.grade, lang)
@@ -1634,12 +1643,16 @@ function ChatWorkspace() {
               ? chatDisplayTitle(active.subject, active.grade, lang)
               : "Mento"
         }
+        topicId={currentTopicId || "fractions"}
         topicLabel={currentTopicId ? topicName(lang, currentTopicId) : "Mento"}
         grade={isDemo ? demoTemplate.grade : active?.grade ?? user?.grade ?? "6"}
-        studentName={user?.name}
-        onSendNoteToChat={(noteText) => {
-          draft(noteText);
-          composer.current?.focus();
+        onSyncMessage={(userText, assistantText) => {
+          setMessages((cur) => [
+            ...cur,
+            { id: crypto.randomUUID(), role: "user", content: `🎤 ${userText}`, isVoice: true },
+            { id: crypto.randomUUID(), role: "assistant", content: assistantText },
+          ]);
+          if (!isDemo && activeId) void loadChats(activeId);
         }}
       />
 

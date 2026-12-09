@@ -1,5 +1,6 @@
 import { getGenerativeModel, type Content, type Part } from "firebase/ai";
 import { firebaseAIConfigured, getFirebaseServerAI } from "./firebase-ai-server";
+import { firebaseAdminConfigured, getAdminApp } from "./firebase-admin";
 import type { Lang } from "./i18n";
 import type { ChatMessage } from "./types";
 
@@ -51,12 +52,12 @@ function legacyOpenAiConfigured(): boolean {
 }
 
 export function mentorIsConfigured(): boolean {
-  return firebaseAIConfigured() || legacyOpenAiConfigured();
+  return firebaseAdminConfigured() || firebaseAIConfigured() || legacyOpenAiConfigured();
 }
 
 export function visionSupported(): boolean {
-  // Firebase AI Logic (Agent Platform Gemini API) поддерживает Vision (фото задач и тетрадей) нативно!
-  if (firebaseAIConfigured()) return true;
+  // Agent Platform Gemini API (через Service Account IAM или Firebase AI Logic) поддерживает Vision и Audio нативно!
+  if (firebaseAdminConfigured() || firebaseAIConfigured()) return true;
   return Boolean(process.env.MENTOR_VISION === "1" || process.env.MENTOR_VISION_MODEL);
 }
 
@@ -325,6 +326,101 @@ function createSafeMetaFilter(onDelta: (chunk: string) => void) {
 }
 
 /**
+ * Серверный вызов Agent Platform Gemini API (Vertex AI) через OAuth2 токен Firebase Admin SDK.
+ * Не зависит от браузерного API-ключа и App Check; требует только роль `Vertex AI User` в IAM проекта.
+ */
+async function streamViaVertexOAuth(
+  messages: ChatMessage[],
+  ctx: MentorContext,
+  onDelta: (chunk: string) => void,
+): Promise<MentorReply> {
+  const adminApp = getAdminApp();
+  const cred = adminApp.options.credential;
+  if (!cred) throw new Error("ADMIN_CREDENTIAL_MISSING");
+  const { access_token } = await cred.getAccessToken();
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+    (adminApp.options.projectId as string | undefined);
+  if (!projectId) throw new Error("FIREBASE_PROJECT_ID_MISSING");
+
+  const location = process.env.FIREBASE_AI_LOCATION || "global";
+  const modelName = process.env.FIREBASE_AI_MODEL || "gemini-3-flash-preview";
+  const host =
+    location === "global"
+      ? "https://aiplatform.googleapis.com"
+      : `https://${location}-aiplatform.googleapis.com`;
+  const url = `${host}/v1beta1/projects/${projectId}/locations/${location}/publishers/google/models/${modelName}:streamGenerateContent?alt=sse`;
+
+  const contents = messages.map((m) => {
+    const parts: Record<string, unknown>[] = [];
+    if (m.content) parts.push({ text: m.content });
+    if (m.image) {
+      const parsed = parseMediaDataUrl(m.image, "image");
+      if (parsed) parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+    }
+    if (m.audio) {
+      const parsed = parseMediaDataUrl(m.audio, "audio");
+      if (parsed) parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+    }
+    if (!parts.length) parts.push({ text: "Помоги разобраться." });
+    return { role: m.role === "assistant" ? "model" : "user", parts };
+  });
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${access_token}`,
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: buildSystemPrompt(ctx) }] },
+      contents,
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(`Vertex AI ${res.status}: ${errBody.slice(0, 220)}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const filter = createSafeMetaFilter(onDelta);
+  let sseBuffer = "";
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    sseBuffer += decoder.decode(value, { stream: true });
+    const lines = sseBuffer.split("\n");
+    sseBuffer = lines.pop() ?? "";
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === "[DONE]") continue;
+      try {
+        const json = JSON.parse(dataStr) as {
+          candidates?: { content?: { parts?: { text?: string }[] } }[];
+        };
+        const parts = json?.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text === "string" && part.text.length > 0) {
+            filter.push(part.text);
+          }
+        }
+      } catch {
+        /* ignore partial frame */
+      }
+    }
+  }
+
+  return filter.finish();
+}
+
+/**
  * Firebase AI Logic — Agent Platform Gemini API (`new AgentPlatformBackend()`).
  * Ключи управляются целиком внутри Firebase-проекта (без отдельного GEMINI_API_KEY).
  */
@@ -463,6 +559,17 @@ export async function streamMentorReply(
           : "Для фото и голосовых сообщений нужен Firebase AI Logic (Agent Platform Gemini API). А пока напиши текстом!";
     onDelta(reply);
     return { reply, meta: { ...DEFAULT_META, phase: "diagnose" } };
+  }
+
+  if (firebaseAdminConfigured()) {
+    try {
+      return await streamViaVertexOAuth(messages, ctx, onDelta);
+    } catch (err) {
+      console.warn(
+        "Vertex OAuth fallback to Firebase AI Logic:",
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
 
   if (firebaseAIConfigured()) {

@@ -1,282 +1,454 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  getLiveGenerativeModel,
-  ResponseModality,
-  Schema,
-  startAudioConversation,
-  type AudioConversationController,
-  type FunctionCall,
-  type FunctionResponse,
-  type LiveSession,
-} from "firebase/ai";
-import { getFirebaseClientAI } from "@/lib/firebase-client";
 import { useLang } from "@/components/LanguageProvider";
-import { pick, type Lang } from "@/lib/i18n";
+import { pick } from "@/lib/i18n";
+import { speakNeural, stopSpeaking } from "@/lib/voice-tts";
 import Modal from "@/components/game/Modal";
 import Mascot from "@/components/Mascot";
 import Icon from "@/components/Icon";
 import Markdown from "@/components/Markdown";
 
-interface BoardNote {
-  id: string;
-  formula?: string;
-  note?: string;
-}
-
 interface LiveCallModalProps {
   open: boolean;
   onClose: () => void;
+  isDemo: boolean;
+  chatId: string | null;
+  subject: string;
   subjectLabel: string;
+  topicId: string;
   topicLabel: string;
   grade: string;
-  studentName?: string;
-  onSendNoteToChat?: (text: string) => void;
+  onSyncMessage?: (userText: string, assistantText: string) => void;
 }
 
-const LIVE_MODEL_CANDIDATES = [
-  process.env.NEXT_PUBLIC_FIREBASE_LIVE_MODEL,
-  "gemini-live-2.5-flash-native-audio",
-  "gemini-live-2.5-flash-preview-native-audio",
-  "gemini-2.0-flash-live-preview-04-09",
-].filter((m): m is string => Boolean(m));
+type CallState = "idle" | "listening" | "thinking" | "speaking" | "error";
 
-function buildVoiceSystemPrompt(
-  lang: Lang,
-  subjectLabel: string,
-  topicLabel: string,
-  grade: string,
-  studentName?: string,
-): string {
-  const langRule =
-    lang === "kk"
-      ? "Говори строго на естественном, тёплом казахском языке (Қазақ тілі)."
-      : lang === "tg"
-        ? "Говори строго на естественном, тёплом таджикском языке (Забони тоҷикӣ)."
-        : "Говори на естественном, дружелюбном русском языке.";
+interface Turn {
+  role: "user" | "assistant";
+  content: string;
+}
 
-  return `Ты — «Mento», живой голосовой AI-ментор для школьника ${grade} класса (${studentName || "ученик"}).
-Предмет: ${subjectLabel}. Тема: ${topicLabel}.
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const list = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return list.find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
+}
 
-ПРАВИЛА ГОЛОСОВОГО УРОКА:
-1. НИКОГДА не называй готовый финальный ответ задачи — веди ученика голосом по маленьким шагам.
-2. Говори КОРОТКО и живо: 1–3 коротких предложения за раз, затем задай один простой вопрос и слушай ученика.
-3. Не читай вслух громоздкий LaTeX! Если хочешь показать формулу, дробь или уравнение — вызови инструмент show_on_board, а голосом проговори её простыми словами (например, «две седьмых плюс три седьмых»).
-4. Ошибки — это нормально, поддерживай и хвали за ход мысли.
-5. ${langRule}`;
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("read failed"));
+    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export default function LiveCallModal({
   open,
   onClose,
+  isDemo,
+  chatId,
+  subject,
   subjectLabel,
+  topicId,
   topicLabel,
   grade,
-  studentName,
-  onSendNoteToChat,
+  onSyncMessage,
 }: LiveCallModalProps) {
   const { lang } = useLang();
   const p = <T,>(m: { ru: T; kk: T; tg: T }) => pick(lang, m);
 
-  const [state, setState] = useState<"idle" | "connecting" | "live" | "error">("idle");
+  const [state, setState] = useState<CallState>("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [elapsed, setElapsed] = useState(0);
-  const [board, setBoard] = useState<BoardNote[]>([]);
+  const [level, setLevel] = useState(0);
+  const [lastUserText, setLastUserText] = useState("");
+  const [mentorText, setMentorText] = useState("");
+  const [mutedSpeech, setMutedSpeech] = useState(false);
 
-  const controllerRef = useRef<AudioConversationController | null>(null);
-  const sessionRef = useRef<LiveSession | null>(null);
+  const activeRef = useRef(false);
+  const historyRef = useRef<Turn[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const rafRef = useRef<number | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const mutedRef = useRef(false);
 
-  const stopCall = useCallback(async () => {
+  useEffect(() => {
+    mutedRef.current = mutedSpeech;
+    if (mutedSpeech) stopSpeaking();
+  }, [mutedSpeech]);
+
+  const stopMicTurn = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    setLevel(0);
+    if (recorderRef.current && recorderRef.current.state === "recording") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* ignore */
+      }
+    }
+  }, []);
+
+  const endCall = useCallback(() => {
+    activeRef.current = false;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    const ctrl = controllerRef.current;
-    controllerRef.current = null;
-    if (ctrl) {
-      await ctrl.stop().catch(() => {});
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
-    const sess = sessionRef.current;
-    sessionRef.current = null;
-    if (sess) {
-      await sess.close().catch(() => {});
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (recorderRef.current && recorderRef.current.state === "recording") {
+      recorderRef.current.onstop = null;
+      try {
+        recorderRef.current.stop();
+      } catch {
+        /* ignore */
+      }
     }
+    recorderRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    stopSpeaking();
+    setLevel(0);
     setState("idle");
   }, []);
 
   useEffect(() => {
     if (!open) {
-      void stopCall();
-      setBoard([]);
+      endCall();
+      historyRef.current = [];
       setElapsed(0);
       setErrorMsg("");
+      setLastUserText("");
+      setMentorText("");
     }
-  }, [open, stopCall]);
+  }, [open, endCall]);
 
-  useEffect(() => {
-    return () => {
-      void stopCall();
+  useEffect(() => () => endCall(), [endCall]);
+
+  const speakReply = useCallback(
+    (text: string, onDone: () => void) => {
+      if (mutedRef.current || !text.trim()) {
+        onDone();
+        return;
+      }
+      setState("speaking");
+      void speakNeural(text, lang, {
+        voice: "Aoede",
+        onStart: () => {
+          if (activeRef.current) setState("speaking");
+        },
+        onEnd: () => {
+          onDone();
+        },
+      });
+    },
+    [lang],
+  );
+
+  const sendVoiceTurn = useCallback(
+    async (audioDataUrl: string, startListeningFn: () => void) => {
+      if (!activeRef.current) return;
+      setState("thinking");
+      setErrorMsg("");
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const useSavedChat = !isDemo && Boolean(chatId);
+        const endpoint = useSavedChat ? `/api/chats/${chatId}/messages` : "/api/mentor/demo";
+
+        const nextHistory: Turn[] = [
+          ...historyRef.current.slice(-12),
+          { role: "user", content: "" },
+        ];
+
+        const payload = useSavedChat
+          ? {
+              message: "",
+              audio: audioDataUrl,
+              topicId,
+              mode: "explain",
+              lang,
+            }
+          : {
+              messages: nextHistory.map((m, i) =>
+                i === nextHistory.length - 1
+                  ? { role: "user", content: "", audio: audioDataUrl }
+                  : m,
+              ),
+              subject,
+              grade,
+              topicId,
+              mode: "explain",
+              lang,
+            };
+
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45000)]),
+        });
+
+        if (res.status === 429) {
+          setErrorMsg(
+            p({
+              ru: "Демо-лимит (8 реплик) исчерпан. Войди как ученик, чтобы говорить без ограничений!",
+              kk: "Демо-лимит (8 хабарлама) аяқталды. Шектеусіз сөйлесу үшін кір!",
+              tg: "Лимити демо (8 паём) ба охир расид. Барои суҳбати бемаҳдуд ворид шав!",
+            }),
+          );
+          endCall();
+          return;
+        }
+
+        if (!res.ok || !res.body) throw new Error("request_failed");
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        let replyText = "";
+        let transcriptText = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() ?? "";
+          for (const frame of frames) {
+            let ev = "message";
+            const dataLines: string[] = [];
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) ev = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (!dataLines.length) continue;
+            try {
+              const parsed = JSON.parse(dataLines.join("\n")) as {
+                text?: string;
+                reply?: string;
+                transcript?: string | null;
+              };
+              if (ev === "delta" && parsed.text) {
+                replyText += parsed.text;
+                setMentorText(replyText);
+              } else if (ev === "done") {
+                if (typeof parsed.reply === "string") {
+                  replyText = parsed.reply;
+                  setMentorText(replyText);
+                }
+                if (typeof parsed.transcript === "string" && parsed.transcript.trim()) {
+                  transcriptText = parsed.transcript.trim();
+                  setLastUserText(transcriptText);
+                }
+              }
+            } catch {
+              /* ignore malformed frame */
+            }
+          }
+        }
+
+        if (!activeRef.current) return;
+
+        const savedUser =
+          transcriptText ||
+          p({ ru: "Голосовой вопрос", kk: "Дауыстық сұрақ", tg: "Саволи овозӣ" });
+        historyRef.current = [
+          ...historyRef.current.slice(-12),
+          { role: "user", content: savedUser },
+          { role: "assistant", content: replyText },
+        ];
+        onSyncMessage?.(savedUser, replyText);
+
+        speakReply(replyText, () => {
+          if (activeRef.current) startListeningFn();
+        });
+      } catch (err) {
+        if (!activeRef.current || (err as Error)?.name === "AbortError") return;
+        setErrorMsg(
+          p({
+            ru: "Не удалось получить ответ. Скажи ещё раз!",
+            kk: "Жауап алу мүмкін болмады. Қайта айтып көр!",
+            tg: "Гирифтани ҷавоб нашуд. Дубора бигӯ!",
+          }),
+        );
+        startListeningFn();
+      }
+    },
+    [chatId, endCall, grade, isDemo, lang, onSyncMessage, p, speakReply, subject, topicId],
+  );
+
+  const startListening = useCallback(() => {
+    const stream = streamRef.current;
+    const ctx = audioCtxRef.current;
+    if (!activeRef.current || !stream || !ctx) return;
+
+    setState("listening");
+    chunksRef.current = [];
+
+    const mime = pickAudioMimeType();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    recorderRef.current = recorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunksRef.current.push(ev.data);
     };
-  }, [stopCall]);
+
+    recorder.onstop = async () => {
+      if (!activeRef.current) return;
+      const chunks = [...chunksRef.current];
+      chunksRef.current = [];
+      if (!chunks.length) {
+        startListening();
+        return;
+      }
+      const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
+      if (blob.size < 600) {
+        startListening();
+        return;
+      }
+      try {
+        const dataUrl = await blobToDataUrl(blob);
+        void sendVoiceTurn(dataUrl, startListening);
+      } catch {
+        startListening();
+      }
+    };
+
+    recorder.start();
+
+    // Детектор голоса и паузы (VAD): ждём пока ученик заговорит, затем через 1.5 сек тишины отправляем
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+
+    let hasSpoken = false;
+    let silenceStart = 0;
+    const startedAt = Date.now();
+
+    const loop = () => {
+      if (!activeRef.current || recorder.state !== "recording") {
+        source.disconnect();
+        return;
+      }
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) {
+        const v = (data[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / data.length);
+      setLevel(Math.min(1, rms * 6));
+
+      const now = Date.now();
+      if (rms > 0.032) {
+        hasSpoken = true;
+        silenceStart = 0;
+      } else if (hasSpoken) {
+        if (!silenceStart) silenceStart = now;
+        else if (now - silenceStart > 1500) {
+          source.disconnect();
+          stopMicTurn();
+          return;
+        }
+      }
+
+      if (now - startedAt > 25000) {
+        source.disconnect();
+        stopMicTurn();
+        return;
+      }
+
+      rafRef.current = requestAnimationFrame(loop);
+    };
+
+    rafRef.current = requestAnimationFrame(loop);
+  }, [sendVoiceTurn, stopMicTurn]);
 
   async function startCall() {
     setErrorMsg("");
-    setBoard([]);
+    setLastUserText("");
     setElapsed(0);
+    historyRef.current = [];
 
-    const ai = getFirebaseClientAI();
-    if (!ai) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") await ctx.resume();
+      audioCtxRef.current = ctx;
+
+      activeRef.current = true;
+      timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
+
+      const greeting = p({
+        ru: `Привет! Я Mento. Говори свой вопрос по теме «${topicLabel}» — разберём вместе!`,
+        kk: `Сәлем! Мен Mento-мын. «${topicLabel}» тақырыбы бойынша сұрағыңды айт — бірге талдаймыз!`,
+        tg: `Салом! Ман Mento ҳастам. Саволатро оид ба мавзӯи «${topicLabel}» бигӯ — якҷоя мефаҳмем!`,
+      });
+      setMentorText(greeting);
+      speakReply(greeting, () => {
+        if (activeRef.current) startListening();
+      });
+    } catch (err) {
+      endCall();
       setState("error");
-      setErrorMsg(
-        p({
-          ru: "Firebase AI Logic не настроен в браузере (проверь NEXT_PUBLIC_FIREBASE_*).",
-          kk: "Браузерде Firebase AI Logic бапталмаған (NEXT_PUBLIC_FIREBASE_* тексеріңіз).",
-          tg: "Firebase AI Logic дар браузер танзим нашудааст (NEXT_PUBLIC_FIREBASE_*-ро санҷед).",
-        }),
-      );
-      return;
-    }
-
-    setState("connecting");
-
-    const systemInstruction = buildVoiceSystemPrompt(
-      lang,
-      subjectLabel,
-      topicLabel,
-      grade,
-      studentName,
-    );
-
-    const showOnBoardTool = {
-      functionDeclarations: [
-        {
-          name: "show_on_board",
-          description:
-            "Показывает на экране ученика формулу (в LaTeX $...$) и/или короткую подсказку во время голосового разговора.",
-          parameters: Schema.object({
-            properties: {
-              formula: Schema.string({
-                description: "Математическая формула или выражение в LaTeX, например $\\frac{2}{7} + \\frac{3}{7}$",
-              }),
-              note: Schema.string({
-                description: "Короткое пояснение или шаг (до 120 символов)",
-              }),
-            },
-            optionalProperties: ["formula", "note"],
+      if (err instanceof DOMException && err.name === "NotAllowedError") {
+        setErrorMsg(
+          p({
+            ru: "Разреши доступ к микрофону в браузере, чтобы поговорить с Mento.",
+            kk: "Mento-мен сөйлесу үшін браузерде микрофонға рұқсат беріңіз.",
+            tg: "Барои суҳбат бо Mento дар браузер ба микрофон иҷозат диҳед.",
           }),
-        },
-      ],
-    };
-
-    const functionCallingHandler = async (
-      functionCalls: FunctionCall[],
-    ): Promise<FunctionResponse> => {
-      const first = functionCalls[0];
-      if (first?.name === "show_on_board") {
-        const args = (first.args ?? {}) as { formula?: string; note?: string };
-        if (args.formula || args.note) {
-          setBoard((prev) => [
-            ...prev.slice(-4),
-            { id: crypto.randomUUID(), formula: args.formula, note: args.note },
-          ]);
-        }
-        return {
-          id: first.id,
-          name: first.name,
-          response: { ok: true, displayed: true },
-        };
+        );
+      } else {
+        setErrorMsg(
+          p({
+            ru: "Микрофон недоступен в этом браузере.",
+            kk: "Бұл браузерде микрофон қолжетімсіз.",
+            tg: "Микрофон дар ин браузер дастрас нест.",
+          }),
+        );
       }
-      return {
-        id: first?.id,
-        name: first?.name ?? "unknown",
-        response: { ok: false },
-      };
-    };
-
-    let lastErr: unknown = null;
-    for (const modelName of LIVE_MODEL_CANDIDATES) {
-      let session: LiveSession | null = null;
-      try {
-        const liveModel = getLiveGenerativeModel(ai, {
-          model: modelName,
-          systemInstruction,
-          tools: [showOnBoardTool],
-          generationConfig: {
-            responseModalities: [ResponseModality.AUDIO],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: "Aoede" },
-              },
-            },
-          },
-        });
-
-        session = await liveModel.connect();
-        sessionRef.current = session;
-        const controller = await startAudioConversation(session, { functionCallingHandler });
-        controllerRef.current = controller;
-
-        // Просим Mento первым поприветствовать ученика голосом
-        const hello =
-          lang === "kk"
-            ? `Сәлем! «${topicLabel}» тақырыбын бастайық.`
-            : lang === "tg"
-              ? `Салом! Биё мавзӯи «${topicLabel}»-ро оғоз кунем.`
-              : `Привет! Давай начнём разбор темы «${topicLabel}».`;
-        await session.send(hello);
-
-        setState("live");
-        timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
-        return;
-      } catch (err) {
-        lastErr = err;
-        if (session) await session.close().catch(() => {});
-        sessionRef.current = null;
-        // Если ошибка микрофона или App Check 401 — нет смысла перебирать другие модели
-        if (err instanceof DOMException) break;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("App Check") || msg.includes("401")) break;
-      }
-    }
-
-    setState("error");
-    const rawMsg = lastErr instanceof Error ? lastErr.message : String(lastErr ?? "");
-    if (lastErr instanceof DOMException && lastErr.name === "NotAllowedError") {
-      setErrorMsg(
-        p({
-          ru: "Разреши доступ к микрофону в браузере, чтобы поговорить с Mento.",
-          kk: "Mento-мен сөйлесу үшін браузерде микрофонға рұқсат беріңіз.",
-          tg: "Барои суҳбат бо Mento дар браузер ба микрофон иҷозат диҳед.",
-        }),
-      );
-    } else if (rawMsg.includes("App Check") || rawMsg.includes("401")) {
-      setErrorMsg(
-        p({
-          ru: "Для живого звонка из браузера при включённом App Check нужно добавить NEXT_PUBLIC_RECAPTCHA_SITE_KEY (или временно отключить App Check Enforcement для AI Logic). Обычный голосовой ввод в чате работает без этого!",
-          kk: "App Check қосулы болса, тірі қоңырау үшін NEXT_PUBLIC_RECAPTCHA_SITE_KEY қажет. Чаттағы кәдімгі дауыстық хабарлама онсыз да жұмыс істейді!",
-          tg: "Вақте App Check фаъол аст, барои занги зинда NEXT_PUBLIC_RECAPTCHA_SITE_KEY лозим аст. Паёми овозии чат бе ин ҳам кор мекунад!",
-        }),
-      );
-    } else {
-      setErrorMsg(
-        p({
-          ru: `Не удалось подключить живой звонок (${rawMsg.slice(0, 120) || "ошибка сети"}). Попробуй голосовой ввод прямо в чате.`,
-          kk: `Тірі қоңырауға қосылу мүмкін болмады (${rawMsg.slice(0, 120) || "желі қатесі"}). Чаттағы дауыстық хабарламаны байқап көр.`,
-          tg: `Пайваст ба занги зинда имконнопазир шуд (${rawMsg.slice(0, 120) || "хатои шабака"}). Паёми овозиро дар чат санҷ.`,
-        }),
-      );
     }
   }
 
+  function interruptAndListen() {
+    stopSpeaking();
+    if (activeRef.current) startListening();
+  }
+
   const timeStr = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
+  const isRunning = state === "listening" || state === "thinking" || state === "speaking";
 
   return (
     <Modal
       open={open}
       onClose={() => {
-        void stopCall();
+        endCall();
         onClose();
       }}
       title={p({
@@ -291,8 +463,17 @@ export default function LiveCallModal({
           {subjectLabel} · {topicLabel}
         </span>
 
-        <div className={`live-orb ${state}`}>
-          <span className="live-ring r1" />
+        <div
+          className={`live-orb ${state === "listening" ? "live" : state === "thinking" ? "connecting" : state === "speaking" ? "speaking" : ""}`}
+        >
+          <span
+            className="live-ring r1"
+            style={
+              state === "listening"
+                ? { transform: `scale(${0.85 + level * 0.45})`, opacity: 0.35 + level * 0.55 }
+                : undefined
+            }
+          />
           <span className="live-ring r2" />
           <div className="live-mascot">
             <Mascot />
@@ -300,70 +481,57 @@ export default function LiveCallModal({
         </div>
 
         <h2>
-          {state === "live"
+          {state === "listening"
             ? p({
                 ru: "Mento слушает — говори!",
                 kk: "Mento тыңдап тұр — сөйлей бер!",
                 tg: "Mento гӯш мекунад — гап зан!",
               })
-            : state === "connecting"
+            : state === "thinking"
               ? p({
-                  ru: "Подключаемся к Mento…",
-                  kk: "Mento-ға қосылуда…",
-                  tg: "Пайвастшавӣ ба Mento…",
+                  ru: "Mento думает…",
+                  kk: "Mento ойлануда…",
+                  tg: "Mento фикр мекунад…",
                 })
-              : p({
-                  ru: "Живой голосовой урок",
-                  kk: "Тірі дауыстық сабақ",
-                  tg: "Дарси овозии зинда",
-                })}
+              : state === "speaking"
+                ? p({
+                    ru: "Mento отвечает…",
+                    kk: "Mento жауап беруде…",
+                    tg: "Mento ҷавоб медиҳад…",
+                  })
+                : p({
+                    ru: "Живой голосовой урок",
+                    kk: "Тірі дауыстық сабақ",
+                    tg: "Дарси овозии зинда",
+                  })}
         </h2>
 
         <p className="live-sub">
-          {state === "live"
+          {isRunning
             ? p({
-                ru: `Идёт разговор · ${timeStr} · Можешь перебить в любой момент`,
-                kk: `Әңгіме жүріп жатыр · ${timeStr} · Кез келген сәтте тоқтатып сұрай аласың`,
-                tg: `Суҳбат идома дорад · ${timeStr} · Ҳар лаҳза метавонӣ суханро бурида пурсӣ`,
+                ru: `Разговор · ${timeStr} · Закончи фразу и сделай паузу — Mento ответит сам`,
+                kk: `Әңгіме · ${timeStr} · Сөзіңді аяқтап, сәл кідірсең — Mento өзі жауап береді`,
+                tg: `Суҳбат · ${timeStr} · Суханатро тамом карда каме таваққуф кун — Mento худаш ҷавоб медиҳад`,
               })
             : p({
-                ru: "Общайся голосом как с репетитором: Mento будет задавать вопросы, а формулы покажет прямо здесь.",
-                kk: "Репетитормен сөйлескендей дауыспен сөйлес: Mento бағыттап, формулаларды осында көрсетеді.",
-                tg: "Мисли устоди зинда бо овоз суҳбат кун: Mento савол медиҳад ва формулаҳоро ин ҷо нишон медиҳад.",
+                ru: "Общайся голосом на русском, казахском или таджикском — Mento слушает, объясняет и показывает формулы на экране.",
+                kk: "Орыс, қазақ немесе тәжік тілінде сөйлес — Mento тыңдап, түсіндіріп, формулаларды экранда көрсетеді.",
+                tg: "Бо забони русӣ, қазоқӣ ё тоҷикӣ суҳбат кун — Mento гӯш мекунад, мефаҳмонад ва формулаҳоро нишон медиҳад.",
               })}
         </p>
 
-        {board.length > 0 && (
+        {(lastUserText || mentorText) && (
           <div className="live-board">
-            <span className="eyebrow">
-              {p({ ru: "ДОСКА MENTO", kk: "MENTO ТАҚТАСЫ", tg: "ТАХТАИ MENTO" })}
-            </span>
-            {board.map((item) => (
-              <div key={item.id} className="live-board-item">
-                {item.formula && <Markdown>{item.formula}</Markdown>}
-                {item.note && <p>{item.note}</p>}
+            {lastUserText && (
+              <div className="live-user-echo">
+                <Icon name="mic" size={13} />
+                <span>{lastUserText}</span>
               </div>
-            ))}
-            {onSendNoteToChat && (
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => {
-                  const summary = board
-                    .map((b) => [b.formula, b.note].filter(Boolean).join(" — "))
-                    .join("\n");
-                  onSendNoteToChat(summary);
-                  void stopCall();
-                  onClose();
-                }}
-              >
-                <Icon name="chat" size={14} />
-                {p({
-                  ru: "Продолжить эту формулу в чате",
-                  kk: "Осы формуланы чатта жалғастыру",
-                  tg: "Ин формуларо дар чат идома додан",
-                })}
-              </button>
+            )}
+            {mentorText && (
+              <div className="live-board-item">
+                <Markdown>{mentorText}</Markdown>
+              </div>
             )}
           </div>
         )}
@@ -376,19 +544,45 @@ export default function LiveCallModal({
         )}
 
         <div className="live-call-actions">
-          {state === "live" || state === "connecting" ? (
-            <button
-              type="button"
-              className="button live-hangup full-width"
-              onClick={() => void stopCall()}
-            >
-              <Icon name="phoneOff" size={18} />
-              {p({
-                ru: "Завершить звонок",
-                kk: "Қоңырауды аяқтау",
-                tg: "Анҷом додани занг",
-              })}
-            </button>
+          {isRunning ? (
+            <div className="live-call-btn-row">
+              {state === "listening" && (
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => stopMicTurn()}
+                >
+                  <Icon name="send" size={16} />
+                  {p({ ru: "Ответь сейчас", kk: "Қазір жауап бер", tg: "Ҳозир ҷавоб деҳ" })}
+                </button>
+              )}
+              {state === "speaking" && (
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={interruptAndListen}
+                >
+                  <Icon name="mic" size={16} />
+                  {p({ ru: "Перебить и сказать", kk: "Тоқтатып айту", tg: "Буридан ва гуфтан" })}
+                </button>
+              )}
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => setMutedSpeech((v) => !v)}
+                aria-label={p({ ru: "Звук", kk: "Дыбыс", tg: "Овоз" })}
+              >
+                <Icon name={mutedSpeech ? "volumeOff" : "volume"} size={17} />
+              </button>
+              <button
+                type="button"
+                className="button live-hangup"
+                onClick={endCall}
+              >
+                <Icon name="phoneOff" size={17} />
+                {p({ ru: "Завершить", kk: "Аяқтау", tg: "Анҷом" })}
+              </button>
+            </div>
           ) : (
             <button
               type="button"

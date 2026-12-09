@@ -4036,3 +4036,23 @@
     padding: 0 10px;
   }
 }
+
+.live-orb.speaking .live-ring.r1 {
+  border-color: #6366f1;
+  animation: live-ripple 1.5s ease-out infinite;
+}
+.live-user-echo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #5b6b88;
+  margin-bottom: 6px;
+}
+.live-call-btn-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
