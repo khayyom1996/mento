@@ -5,6 +5,8 @@ export interface ChatMessage {
   content: string;
   /** data URL (base64) — фото задачи, опционально */
   image?: string;
+  /** data URL (base64) — голосовое сообщение ученика (audio/webm, audio/mp4 и т.д.), опционально */
+  audio?: string;
 }
 
 export type TopicStatus = "mastered" | "in_progress" | "stuck" | "not_started";

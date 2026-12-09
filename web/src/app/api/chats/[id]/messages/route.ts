@@ -26,6 +26,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     message?: string;
     messages?: ChatMessage[];
     image?: string;
+    audio?: string;
     topicId?: string;
     mode?: MentorMode;
     lang?: string;
@@ -49,9 +50,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     typeof body.image === "string" && body.image.startsWith("data:image/") && body.image.length < 3_500_000
       ? body.image
       : undefined;
+  const audio =
+    typeof body.audio === "string" && body.audio.startsWith("data:audio/") && body.audio.length < 5_000_000
+      ? body.audio
+      : undefined;
 
-  if (!userText && !image) {
-    return Response.json({ error: "message or image is required" }, { status: 400 });
+  if (!userText && !image && !audio) {
+    return Response.json({ error: "message, image, or audio is required" }, { status: 400 });
   }
 
   const topicId = typeof body.topicId === "string" && body.topicId ? body.topicId : undefined;
@@ -69,18 +74,29 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
   const effectiveContent =
     userText ||
-    (lang === "kk"
-      ? "Суреттегі есепті бірге талдайық."
-      : lang === "tg"
-        ? "Биё масъалаи дар акс бударо якҷоя таҳлил кунем."
-        : "Помоги разобраться с задачей на фото.");
+    (audio
+      ? lang === "kk"
+        ? "Менің дауыстық хабарламамды тыңдап, жауап бер."
+        : lang === "tg"
+          ? "Паёми овозии маро гӯш кун ва ҷавоб деҳ."
+          : "Послушай моё голосовое сообщение и ответь по шагам."
+      : lang === "kk"
+        ? "Суреттегі есепті бірге талдайық."
+        : lang === "tg"
+          ? "Биё масъалаи дар акс бударо якҷоя таҳлил кунем."
+          : "Помоги разобраться с задачей на фото.");
 
   const llmMessages: ChatMessage[] = [
     ...recentRows.map((m) => ({
       role: (m.role === "assistant" ? "assistant" : "user") as "user" | "assistant",
       content: m.content,
     })),
-    { role: "user", content: effectiveContent, ...(image ? { image } : {}) },
+    {
+      role: "user",
+      content: effectiveContent,
+      ...(image ? { image } : {}),
+      ...(audio ? { audio } : {}),
+    },
   ];
 
   const resolvedTopicName = topicId ? topicName(lang, topicId) : subjectName(lang, chat.subject);
@@ -102,11 +118,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       };
 
       try {
-        const storedUserContent = image
-          ? `${effectiveContent}\n\n[Прикреплено фото задачи]`
-          : effectiveContent;
-        await repo.addMessage(id, "user", storedUserContent);
-
         const { reply, meta } = await streamMentorReply(
           llmMessages,
           {
@@ -125,6 +136,15 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           (chunk) => send("delta", { text: chunk }),
         );
 
+        const storedUserContent = audio
+          ? meta.transcript
+            ? `🎤 ${meta.transcript}`
+            : "[Голосовое сообщение]"
+          : image
+            ? `${effectiveContent}\n\n[Прикреплено фото задачи]`
+            : effectiveContent;
+
+        await repo.addMessage(id, "user", storedUserContent);
         await repo.addMessage(id, "assistant", reply);
         const outcome = await repo.applyMentorOutcome(childId, id, topicId, meta);
         const detail = await repo.getChatDetail(id);
@@ -132,6 +152,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         send("done", {
           reply,
           meta,
+          transcript: meta.transcript ?? null,
           progress: detail?.progress ?? [],
           masteredNow: outcome.masteredNow,
           masterySteps: outcome.masterySteps,

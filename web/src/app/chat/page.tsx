@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useLang } from "@/components/LanguageProvider";
 import { useLearning } from "@/components/LearningProvider";
 import Modal from "@/components/game/Modal";
+import LiveCallModal from "@/components/LiveCallModal";
 import Mascot from "@/components/Mascot";
 import Icon from "@/components/Icon";
 import Markdown from "@/components/Markdown";
@@ -28,18 +29,27 @@ type Message = {
   role: "user" | "assistant";
   content: string;
   image?: string;
+  isVoice?: boolean;
   meta?: MentorMeta;
 };
 
-type SpeechSession = {
-  lang: string;
-  interimResults: boolean;
-  onresult: ((e: { results?: { [i: number]: { [i: number]: { transcript: string } } } }) => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-};
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("read failed"));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function pickAudioMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? "";
+}
 
 const STARTERS: {
   id: MentorMode;
@@ -216,8 +226,11 @@ function ChatWorkspace() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [showTools, setShowTools] = useState(false);
-  const [speechAvailable, setSpeechAvailable] = useState(false);
-  const [micOn, setMicOn] = useState(false);
+  const [recorderAvailable, setRecorderAvailable] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const [showLiveCall, setShowLiveCall] = useState(false);
   const [ttsAvailable, setTtsAvailable] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [masteredToast, setMasteredToast] = useState(false);
@@ -227,7 +240,11 @@ function ChatWorkspace() {
   const bookInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const drafts = useRef<Record<string, string>>({});
-  const recognition = useRef<SpeechSession | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelRecordRef = useRef(false);
   const sendController = useRef<AbortController | null>(null);
   const queryApplied = useRef(false);
 
@@ -249,14 +266,15 @@ function ChatWorkspace() {
   });
 
   useEffect(() => {
-    const w = window as unknown as {
-      SpeechRecognition?: unknown;
-      webkitSpeechRecognition?: unknown;
-    };
-    setSpeechAvailable(!!(w.SpeechRecognition || w.webkitSpeechRecognition));
-    setTtsAvailable(!!window.speechSynthesis);
+    setRecorderAvailable(
+      typeof navigator !== "undefined" &&
+        Boolean(navigator.mediaDevices?.getUserMedia) &&
+        typeof MediaRecorder !== "undefined",
+    );
+    setTtsAvailable(typeof window !== "undefined" && Boolean(window.speechSynthesis));
     return () => {
-      recognition.current?.stop();
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      recordStreamRef.current?.getTracks().forEach((tr) => tr.stop());
       sendController.current?.abort();
       window.speechSynthesis?.cancel();
     };
@@ -419,23 +437,31 @@ function ChatWorkspace() {
     }
   }
 
-  async function send(overrideText?: string, overrideMode?: MentorMode) {
+  async function send(overrideText?: string, overrideMode?: MentorMode, audioDataUrl?: string) {
     const text = (overrideText ?? input).trim();
     const img = pendingImage ?? undefined;
-    if ((!text && !img) || !canWrite) return;
+    if ((!text && !img && !audioDataUrl) || !canWrite) return;
 
     const effectiveMode = overrideMode ?? mode;
+    const userMsgId = crypto.randomUUID();
     const userMsg: Message = {
-      id: crypto.randomUUID(),
+      id: userMsgId,
       role: "user",
       content:
         text ||
-        p({
-          ru: "Помоги разобраться с задачей на фото.",
-          kk: "Суреттегі есепті бірге талдайық.",
-          tg: "Биё масъалаи дар акс бударо якҷоя таҳлил кунем.",
-        }),
+        (audioDataUrl
+          ? p({
+              ru: "Голосовое сообщение…",
+              kk: "Дауыстық хабарлама…",
+              tg: "Паёми овозӣ…",
+            })
+          : p({
+              ru: "Помоги разобраться с задачей на фото.",
+              kk: "Суреттегі есепті бірге талдайық.",
+              tg: "Биё масъалаи дар акс бударо якҷоя таҳлил кунем.",
+            })),
       image: img,
+      isVoice: Boolean(audioDataUrl),
     };
     const assistantId = crypto.randomUUID();
     const previous = messages;
@@ -456,8 +482,9 @@ function ChatWorkspace() {
         ? {
             messages: nextWithUser.map((m) => ({
               role: m.role,
-              content: m.content,
+              content: m.id === userMsgId && audioDataUrl ? "" : m.content,
               ...(m.image ? { image: m.image } : {}),
+              ...(m.id === userMsgId && audioDataUrl ? { audio: audioDataUrl } : {}),
             })),
             subject: demoTemplate.subject,
             grade: demoTemplate.grade,
@@ -467,8 +494,9 @@ function ChatWorkspace() {
             masterySteps: demoMasterySteps,
           }
         : {
-            message: userMsg.content,
+            message: audioDataUrl ? "" : userMsg.content,
             image: img,
+            audio: audioDataUrl,
             topicId,
             mode: effectiveMode,
             lang,
@@ -510,10 +538,18 @@ function ChatWorkspace() {
         onDone: (data) => {
           const finalReply = typeof data.reply === "string" ? data.reply : streamedText;
           const meta = (data.meta as MentorMeta | undefined) ?? undefined;
+          const transcript = typeof data.transcript === "string" ? data.transcript : null;
           setMessages((cur) =>
-            cur.map((m) => (m.id === assistantId ? { ...m, content: finalReply, meta } : m)),
+            cur.map((m) => {
+              if (m.id === assistantId) return { ...m, content: finalReply, meta };
+              if (m.id === userMsgId && transcript) return { ...m, content: `🎤 ${transcript}` };
+              return m;
+            }),
           );
           if (meta) setLastMeta(meta);
+          if (autoSpeak && finalReply && typeof window !== "undefined" && window.speechSynthesis) {
+            speak(finalReply);
+          }
           if (Array.isArray(data.progress)) setProgress(data.progress as TopicProgress[]);
           if (isDemo) {
             if (typeof data.masterySteps === "number") setDemoMasterySteps(data.masterySteps);
@@ -607,43 +643,84 @@ function ChatWorkspace() {
     }
   }
 
-  function dictate() {
-    if (micOn) {
-      recognition.current?.stop();
+  function cleanupRecorder() {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    recordStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    recordStreamRef.current = null;
+    mediaRecorderRef.current = null;
+    setRecording(false);
+    setRecordSeconds(0);
+  }
+
+  async function toggleVoiceRecord() {
+    if (recording) {
+      cancelRecordRef.current = false;
+      mediaRecorderRef.current?.stop();
       return;
     }
-    const w = window as unknown as {
-      SpeechRecognition?: new () => SpeechSession;
-      webkitSpeechRecognition?: new () => SpeechSession;
-    };
-    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-    if (!Ctor) return;
-    const session = new Ctor();
-    recognition.current = session;
-    session.lang = speechLocale(lang);
-    session.interimResults = false;
-    session.onresult = (e) => {
-      const text = e.results?.[0]?.[0]?.transcript ?? "";
-      const current = composer.current?.value ?? input;
-      draft(`${current}${current ? " " : ""}${text}`);
-    };
-    session.onend = () => setMicOn(false);
-    session.onerror = () => {
-      setMicOn(false);
+    if (!canWrite || !recorderAvailable) return;
+    setError("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordStreamRef.current = stream;
+      const mimeType = pickAudioMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      recordChunksRef.current = [];
+      cancelRecordRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        const wasCancelled = cancelRecordRef.current;
+        const finalMime = recorder.mimeType || mimeType || "audio/webm";
+        const chunks = [...recordChunksRef.current];
+        cleanupRecorder();
+        if (wasCancelled || chunks.length === 0) return;
+
+        try {
+          const blob = new Blob(chunks, { type: finalMime });
+          if (blob.size < 400) return;
+          const dataUrl = await blobToDataUrl(blob);
+          await send("", undefined, dataUrl);
+        } catch {
+          setError(errorText);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => {
+          if (s >= 59) {
+            cancelRecordRef.current = false;
+            mediaRecorderRef.current?.stop();
+            return 60;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch {
+      cleanupRecorder();
       setError(
         p({
-          ru: "Не получилось распознать голос. Напиши текстом.",
-          kk: "Дауысты тану мүмкін болмады. Мәтінмен жазып көр.",
-          tg: "Овозро шинохтан нашуд. Бо матн навис.",
+          ru: "Разреши доступ к микрофону, чтобы отправить голосовое сообщение.",
+          kk: "Дауыстық хабарлама жіберу үшін микрофонға рұқсат беріңіз.",
+          tg: "Барои фиристодани паёми овозӣ ба микрофон иҷозат диҳед.",
         }),
       );
-    };
-    try {
-      session.start();
-      setMicOn(true);
-    } catch {
-      setMicOn(false);
     }
+  }
+
+  function cancelVoiceRecord() {
+    cancelRecordRef.current = true;
+    mediaRecorderRef.current?.stop();
   }
 
   function speak(content: string) {
@@ -756,7 +833,7 @@ function ChatWorkspace() {
               </div>
               <button
                 className="new-subject-button"
-                disabled={!isChild || sending || bookBusy || micOn}
+                disabled={!isChild || sending || bookBusy || recording}
                 onClick={() => setShowNew(true)}
               >
                 <Icon name="plus" size={18} />
@@ -778,7 +855,7 @@ function ChatWorkspace() {
                   return (
                     <button
                       key={c.id}
-                      disabled={sending || bookBusy || micOn}
+                      disabled={sending || bookBusy || recording}
                       className={`subject-item ${c.id === activeId ? "active" : ""}`}
                       aria-pressed={c.id === activeId}
                       onClick={() => {
@@ -859,18 +936,52 @@ function ChatWorkspace() {
                 })}
               </span>
             )}
-            <button
-              className={`conversation-tools ${showTools ? "active" : ""}`}
-              aria-label={p({
-                ru: "Открыть панель темы",
-                kk: "Сабақтың құралдары",
-                tg: "Кушодани панели мавзӯъ",
-              })}
-              aria-expanded={showTools}
-              onClick={() => setShowTools(!showTools)}
-            >
-              <Icon name="book" size={19} />
-            </button>
+            <div className="header-voice-controls">
+              {ttsAvailable && (
+                <button
+                  type="button"
+                  className={`voice-toggle-btn ${autoSpeak ? "active" : ""}`}
+                  aria-pressed={autoSpeak}
+                  title={p({
+                    ru: autoSpeak ? "Автоозвучка включена" : "Включить автоозвучку ответов",
+                    kk: autoSpeak ? "Автодауыстау қосулы" : "Жауаптарды автодауыстау",
+                    tg: autoSpeak ? "Хондани худкор фаъол аст" : "Фаъол кардани хондани худкор",
+                  })}
+                  onClick={() => {
+                    if (autoSpeak) window.speechSynthesis?.cancel();
+                    setAutoSpeak((v) => !v);
+                  }}
+                >
+                  <Icon name={autoSpeak ? "volume" : "volumeOff"} size={16} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="live-call-trigger"
+                onClick={() => setShowLiveCall(true)}
+              >
+                <Icon name="phone" size={16} />
+                <span>
+                  {p({
+                    ru: "Живой звонок",
+                    kk: "Тірі қоңырау",
+                    tg: "Занги зинда",
+                  })}
+                </span>
+              </button>
+              <button
+                className={`conversation-tools ${showTools ? "active" : ""}`}
+                aria-label={p({
+                  ru: "Открыть панель темы",
+                  kk: "Сабақтың құралдары",
+                  tg: "Кушодани панели мавзӯъ",
+                })}
+                aria-expanded={showTools}
+                onClick={() => setShowTools(!showTools)}
+              >
+                <Icon name="book" size={19} />
+              </button>
+            </div>
           </header>
 
           {(isDemo || active) && (
@@ -1137,6 +1248,38 @@ function ChatWorkspace() {
               </div>
             )}
 
+            {recording && (
+              <div className="voice-recording-bar" role="status">
+                <span className="rec-dot" />
+                <strong>
+                  {p({
+                    ru: "Идёт запись голоса…",
+                    kk: "Дауыс жазылуда…",
+                    tg: "Сабти овоз идома дорад…",
+                  })}{" "}
+                  0:{String(recordSeconds).padStart(2, "0")}
+                </strong>
+                <div className="voice-recording-actions">
+                  <button
+                    type="button"
+                    className="rec-cancel"
+                    onClick={cancelVoiceRecord}
+                    aria-label={p({ ru: "Отменить запись", kk: "Болдырмау", tg: "Бекор кардан" })}
+                  >
+                    <Icon name="close" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="rec-send"
+                    onClick={() => void toggleVoiceRecord()}
+                  >
+                    <Icon name="send" size={14} />
+                    {p({ ru: "Отправить", kk: "Жіберу", tg: "Фиристодан" })}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <form
               className={`mentor-composer ${sending ? "is-sending" : ""}`}
               onSubmit={(e) => {
@@ -1228,20 +1371,25 @@ function ChatWorkspace() {
                     </button>
                   </>
                 )}
-                {speechAvailable && (
+                {recorderAvailable && (
                   <button
                     type="button"
-                    className={micOn ? "mic-active" : ""}
-                    disabled={!canWrite}
-                    aria-pressed={micOn}
+                    className={recording ? "mic-active" : ""}
+                    disabled={!canWrite && !recording}
+                    aria-pressed={recording}
                     aria-label={p({
-                      ru: "Продиктовать сообщение",
-                      kk: "Дауыспен айту",
-                      tg: "Бо овоз гуфтан",
+                      ru: recording ? "Остановить и отправить голос" : "Записать голосовое сообщение (Gemini Audio)",
+                      kk: recording ? "Тоқтатып жіберу" : "Дауыстық хабарлама жазу (Gemini Audio)",
+                      tg: recording ? "Боздоштан ва фиристодан" : "Сабти паёми овозӣ (Gemini Audio)",
                     })}
-                    onClick={dictate}
+                    title={p({
+                      ru: "Голосовое сообщение (РУС · ҚАЗ · ТОҶ)",
+                      kk: "Дауыстық хабарлама (РУС · ҚАЗ · ТОҶ)",
+                      tg: "Паёми овозӣ (РУС · ҚАЗ · ТОҶ)",
+                    })}
+                    onClick={() => void toggleVoiceRecord()}
                   >
-                    <Icon name="mic" size={18} />
+                    <Icon name={recording ? "stop" : "mic"} size={18} />
                   </button>
                 )}
                 <span className="composer-attachment">
@@ -1475,6 +1623,25 @@ function ChatWorkspace() {
           </p>
         )}
       </Modal>
+
+      <LiveCallModal
+        open={showLiveCall}
+        onClose={() => setShowLiveCall(false)}
+        subjectLabel={
+          isDemo
+            ? chatDisplayTitle(demoTemplate.subject, demoTemplate.grade, lang)
+            : active
+              ? chatDisplayTitle(active.subject, active.grade, lang)
+              : "Mento"
+        }
+        topicLabel={currentTopicId ? topicName(lang, currentTopicId) : "Mento"}
+        grade={isDemo ? demoTemplate.grade : active?.grade ?? user?.grade ?? "6"}
+        studentName={user?.name}
+        onSendNoteToChat={(noteText) => {
+          draft(noteText);
+          composer.current?.focus();
+        }}
+      />
 
       {masteredToast && (
         <div className="learning-celebration" role="status">

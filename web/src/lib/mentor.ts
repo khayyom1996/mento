@@ -12,6 +12,7 @@ export interface MentorMeta {
   stuck: boolean;
   hint: boolean;
   weakSpot: string | null;
+  transcript?: string | null;
 }
 
 export interface MentorContext {
@@ -118,13 +119,14 @@ ${modeInstructions(mode)}
 7. Не выдумывай факты. Если фото размыто или условие неполное — попроси уточнить.
 
 СЛУЖЕБНАЯ ОТМЕТКА (обязательно в самом конце ответа, на отдельной последней строке, без пояснений после неё):
-[[META:{"phase":"diagnose|explain|practice|verify|mastered","understood":false,"stuck":false,"hint":false,"weakSpot":null}]]
+[[META:{"phase":"diagnose|explain|practice|verify|mastered","understood":false,"stuck":false,"hint":false,"weakSpot":null,"transcript":null}]]
 Правила заполнения JSON:
 - "phase": текущий этап ("diagnose", "explain", "practice", "verify" или "mastered" если ученик уже уверенно освоил тему).
 - "understood": true ТОЛЬКО если в ЭТОМ сообщении ученик сам дал верный шаг/ответ И показал понимание. Иначе false.
 - "stuck": true если ученик путается в одном шаге 2+ раза, просит сдаться или явно не понимает базу. Иначе false.
 - "hint": true если ты дал конкретную подсказку (правило/формулу/похожий пример). Иначе false.
-- "weakSpot": короткая фраза (до 6 слов), что именно трудно ученику, либо null.`;
+- "weakSpot": короткая фраза (до 6 слов), что именно трудно ученику, либо null.
+- "transcript": если последнее сообщение ученика было ГОЛОСОВЫМ (аудио), запиши сюда точную краткую расшифровку его речи (на языке речи), иначе null.`;
 
   if (ctx.bookChunks && ctx.bookChunks.length > 0) {
     prompt += `\n\nКОНТЕКСТ ИЗ УЧЕБНИКА УЧЕНИКА (опирайся на эти термины, определения и методы):\n"""\n${ctx.bookChunks.join("\n\n")}\n"""`;
@@ -157,6 +159,10 @@ export function parseMentorOutput(raw: string): MentorReply {
           typeof parsed.weakSpot === "string" && parsed.weakSpot.trim()
             ? parsed.weakSpot.trim().slice(0, 80)
             : null,
+        transcript:
+          typeof parsed.transcript === "string" && parsed.transcript.trim()
+            ? parsed.transcript.trim().slice(0, 500)
+            : null,
       };
     } catch {
       /* ignore malformed JSON */
@@ -172,8 +178,15 @@ export function parseMentorOutput(raw: string): MentorReply {
   return { reply: cleaned, meta };
 }
 
-function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
-  const m = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+function parseMediaDataUrl(
+  dataUrl: string,
+  prefix: "image" | "audio",
+): { mimeType: string; data: string } | null {
+  const re =
+    prefix === "image"
+      ? /^data:(image\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/
+      : /^data:(audio\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/;
+  const m = dataUrl.match(re);
   if (!m) return null;
   return { mimeType: m[1], data: m[2] };
 }
@@ -327,16 +340,22 @@ async function streamViaFirebaseAI(
   const model = getGenerativeModel(ai, {
     model: modelName,
     systemInstruction: buildSystemPrompt(ctx),
-    generationConfig: {
-      temperature: 0.55,
-    },
   });
 
   const contents: Content[] = messages.map((m) => {
     const parts: Part[] = [];
     if (m.content) parts.push({ type: "text", text: m.content });
     if (m.image) {
-      const parsed = parseDataUrl(m.image);
+      const parsed = parseMediaDataUrl(m.image, "image");
+      if (parsed) {
+        parts.push({
+          type: "inlineData",
+          inlineData: { mimeType: parsed.mimeType, data: parsed.data },
+        });
+      }
+    }
+    if (m.audio) {
+      const parsed = parseMediaDataUrl(m.audio, "audio");
       if (parsed) {
         parts.push({
           type: "inlineData",
@@ -433,14 +452,15 @@ export async function streamMentorReply(
 ): Promise<MentorReply> {
   const lang: Lang = ctx.lang ?? "ru";
   const hasImage = messages.some((m) => Boolean(m.image));
+  const hasAudio = messages.some((m) => Boolean(m.audio));
 
-  if (hasImage && !visionSupported()) {
+  if ((hasImage || hasAudio) && !visionSupported()) {
     const reply =
       lang === "kk"
-        ? "Фотоны оқу үшін Firebase AI Logic (Agent Platform Gemini API) қосыңыз. Әзірге есепті мәтінмен жазып жібер!"
+        ? "Фото мен дауысты тыңдау үшін Firebase AI Logic (Agent Platform Gemini API) қосыңыз. Әзірге мәтінмен жазып жібер!"
         : lang === "tg"
-          ? "Барои хондани акс Firebase AI Logic (Agent Platform Gemini API)-ро пайваст кунед. Ҳоло масъаларо бо матн навис!"
-          : "Для чтения фото подключите Firebase AI Logic (Agent Platform Gemini API). А пока пришли условие текстом!";
+          ? "Барои хондани акс ва овоз Firebase AI Logic (Agent Platform Gemini API)-ро пайваст кунед. Ҳоло бо матн навис!"
+          : "Для фото и голосовых сообщений нужен Firebase AI Logic (Agent Platform Gemini API). А пока напиши текстом!";
     onDelta(reply);
     return { reply, meta: { ...DEFAULT_META, phase: "diagnose" } };
   }

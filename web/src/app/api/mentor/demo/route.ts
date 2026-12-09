@@ -30,13 +30,20 @@ export async function POST(req: Request) {
 
   const rawMessages = Array.isArray(body.messages) ? body.messages : [];
   const messages: ChatMessage[] = rawMessages
-    .filter((m) => (m.role === "user" || m.role === "assistant") && (typeof m.content === "string" || m.image))
+    .filter(
+      (m) =>
+        (m.role === "user" || m.role === "assistant") &&
+        (typeof m.content === "string" || m.image || m.audio),
+    )
     .slice(-16)
     .map((m) => ({
       role: m.role,
       content: (m.content ?? "").slice(0, 4000),
       ...(typeof m.image === "string" && m.image.startsWith("data:image/") && m.image.length < 3_500_000
         ? { image: m.image }
+        : {}),
+      ...(typeof m.audio === "string" && m.audio.startsWith("data:audio/") && m.audio.length < 5_000_000
+        ? { audio: m.audio }
         : {}),
     }));
 
@@ -84,6 +91,7 @@ export async function POST(req: Request) {
         send("done", {
           reply,
           meta,
+          transcript: meta.transcript ?? null,
           masterySteps: nextSteps,
           masteredNow: nextSteps >= 3 && masterySteps < 3,
           remainingTurns: Math.max(0, MAX_DEMO_USER_TURNS - userTurns),

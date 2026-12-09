@@ -3824,3 +3824,215 @@
   border: 1px solid #cddbff;
   border-radius: 14px;
 }
+
+
+/* Voice assistant: Live Call button, modal, board & Gemini Audio recording bar */
+.header-voice-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.voice-toggle-btn {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  border: 1px solid #e1e8f5;
+  background: #f8faff;
+  color: #6b7b99;
+}
+.voice-toggle-btn.active {
+  background: #eaf1ff;
+  border-color: #b7cafe;
+  color: #3558cc;
+}
+.live-call-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid #c5e6d1;
+  background: #edf9f1;
+  color: #1e7a46;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.live-call-trigger:hover {
+  background: #dff4e7;
+  transform: translateY(-1px);
+}
+.voice-recording-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 9px 13px;
+  border-radius: 13px;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #be123c;
+  font-size: 12px;
+}
+.rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e11d48;
+  animation: rec-pulse 1s ease-in-out infinite;
+}
+@keyframes rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+.voice-recording-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rec-cancel {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid #fda4af;
+  background: #ffffff;
+  color: #be123c;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rec-send {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: #e11d48;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+/* Live Call Modal */
+.live-call-modal {
+  width: min(460px, calc(100% - 32px));
+}
+.live-call-body {
+  text-align: center;
+  padding-top: 6px;
+}
+.live-orb {
+  position: relative;
+  width: 148px;
+  height: 148px;
+  margin: 22px auto 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.live-mascot {
+  position: relative;
+  z-index: 2;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #eef4ff, #e4f7ec);
+  border: 2px solid #d5e4ff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 12px 28px rgba(65, 104, 229, 0.14);
+}
+.live-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid #96b4ff;
+  opacity: 0;
+}
+.live-orb.live .live-ring.r1 {
+  border-color: #34d399;
+  animation: live-ripple 2s ease-out infinite;
+}
+.live-orb.live .live-ring.r2 {
+  border-color: #60a5fa;
+  animation: live-ripple 2s ease-out 0.9s infinite;
+}
+.live-orb.connecting .live-ring.r1 {
+  border-color: #818cf8;
+  animation: live-ripple 1.2s ease-out infinite;
+}
+@keyframes live-ripple {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+.live-call-body h2 {
+  font-size: 20px;
+  margin-bottom: 6px;
+}
+.live-sub {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+  max-width: 340px;
+  margin: 0 auto 18px;
+}
+.live-board {
+  text-align: left;
+  background: #f7faff;
+  border: 1px solid #dbe6fa;
+  border-radius: 16px;
+  padding: 14px 16px;
+  margin: 14px 0 18px;
+}
+.live-board-item {
+  background: #ffffff;
+  border: 1px solid #e7eef9;
+  border-radius: 11px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.live-board-item p {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #5b6a86;
+}
+.live-call-actions {
+  margin-top: 16px;
+}
+.button.live-hangup {
+  background: #e11d48;
+  color: #ffffff;
+}
+.button.live-hangup:hover {
+  background: #be123c;
+}
+@media (max-width: 560px) {
+  .live-call-trigger span {
+    display: none;
+  }
+  .live-call-trigger {
+    padding: 0 10px;
+  }
+}
